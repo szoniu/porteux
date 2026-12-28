@@ -577,7 +577,7 @@ dialog_radiolist() {
             --selected.foreground 0 --selected.background 6
         )
         if [[ -n "${preselected_line}" ]]; then
-            gum_args+=(--selected "${preselected_line}")
+            gum_args+=(--selected "${preselected_line//,/\\,}")  # comma: see dialog_checklist
         fi
         local _gum_rc=0 _gum_attempt selected_line
         for _gum_attempt in 1 2 3; do
@@ -677,7 +677,10 @@ dialog_checklist() {
         )
         if [[ ${#preselected_lines[@]} -gt 0 ]]; then
             local sel_joined
-            sel_joined=$(printf '%s,' "${preselected_lines[@]}")
+            # --selected is comma-separated: a comma inside a description must be
+            # escaped, or gum splits it and that item comes up unticked — one
+            # Enter then switches the ecosystem off (void#35).
+            sel_joined=$(printf '%s,' "${preselected_lines[@]//,/\\,}")
             sel_joined="${sel_joined%,}"
             gum_args+=(--selected "${sel_joined}")
         fi
@@ -854,6 +857,28 @@ register_wizard_screens() {
     _WIZARD_INDEX=0
 }
 
+# _account_vars_missing — does the loaded preset lack a user or a password?
+_account_vars_missing() {
+    local var
+    for var in "${ACCOUNT_VARS[@]}"; do
+        if [[ -z "${!var:-}" ]]; then return 0; fi
+    done
+    return 1
+}
+
+# _wizard_jump_to — Move the wizard forward to a screen; stays put if absent
+_wizard_jump_to() {
+    local target="$1" idx
+    for (( idx = _WIZARD_INDEX; idx < ${#_WIZARD_SCREENS[@]}; idx++ )); do
+        if [[ "${_WIZARD_SCREENS[${idx}]}" == "${target}" ]]; then
+            _WIZARD_INDEX=${idx}
+            einfo "Preset skip: jumping to ${target}"
+            return 0
+        fi
+    done
+    return 0
+}
+
 # run_wizard — Execute the wizard, handling back/next/abort navigation
 run_wizard() {
     local total=${#_WIZARD_SCREENS[@]}
@@ -877,24 +902,35 @@ run_wizard() {
             "${TUI_NEXT}"|0)
                 (( _WIZARD_INDEX++ )) || true
 
-                # Preset skip: after disk_select, jump to summary
+                # Preset skip: after disk_select, jump to the password screen if
+                # the preset carries no account, then to the summary.
                 # (disk_select must run — TARGET_DISK/ESP are hardware-specific, not in preset)
-                # All other settings (users, packages, desktop) are preserved from preset
-                if [[ "${_PRESET_SKIP_TO_USER:-0}" == "1" && "${screen_func}" == "screen_disk_select" ]]; then
-                    local skip_idx
-                    for (( skip_idx = _WIZARD_INDEX; skip_idx < total; skip_idx++ )); do
-                        if [[ "${_WIZARD_SCREENS[${skip_idx}]}" == "screen_summary" ]]; then
-                            _WIZARD_INDEX=${skip_idx}
-                            einfo "Preset skip: jumping to summary"
-                            break
-                        fi
-                    done
-                    unset _PRESET_SKIP_TO_USER
+                # All other settings (packages, desktop) are preserved from preset
+                if [[ "${_PRESET_SKIP_TO_USER:-0}" == "1" ]]; then
+                    if [[ "${screen_func}" == "screen_disk_select" ]] && _account_vars_missing; then
+                        _wizard_jump_to screen_user_config
+                    elif [[ "${screen_func}" == "screen_disk_select" || \
+                            "${screen_func}" == "screen_user_config" ]]; then
+                        _wizard_jump_to screen_summary
+                        unset _PRESET_SKIP_TO_USER
+                    fi
                 fi
                 ;;
             "${TUI_BACK}"|1)
+                # Going back from the password screen means "let me review" —
+                # from here on every screen is shown again.
+                if [[ "${screen_func}" == "screen_user_config" ]]; then
+                    unset _PRESET_SKIP_TO_USER
+                fi
                 if (( _WIZARD_INDEX > 0 )); then
                     (( _WIZARD_INDEX-- )) || true
+                    # Saving a preset is not a setting to correct. Stopping
+                    # there on the way back bounced "No" straight to the
+                    # summary and its errors (void#35).
+                    if (( _WIZARD_INDEX > 0 )) && \
+                       [[ "${_WIZARD_SCREENS[${_WIZARD_INDEX}]}" == "screen_preset_save" ]]; then
+                        (( _WIZARD_INDEX-- )) || true
+                    fi
                 else
                     ewarn "Already at first screen"
                 fi

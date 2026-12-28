@@ -137,7 +137,7 @@ validate_config() {
     # --- Required variables (must be non-empty) ---
     local -a required=(
         TARGET_DISK FILESYSTEM HOSTNAME TIMEZONE LOCALE
-        GPU_VENDOR USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH
+        GPU_VENDOR "${ACCOUNT_VARS[@]}"
     )
     local var
     for var in "${required[@]}"; do

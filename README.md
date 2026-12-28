@@ -58,7 +58,7 @@ sudo ./install.sh
 2. **Preset** — załaduj zapisaną konfigurację lub zacznij od nowa
 3. **Sprzęt** — automatyczna detekcja CPU, GPU, dysków, peryferiów
 4. **Dysk** — wybór dysku docelowego, schemat partycji (auto/dual-boot/manual)
-5. **System plików** — ext4, FAT32, btrfs, XFS
+5. **System plików** — ext4, FAT32, btrfs (bez subwolumenów, bo initrd PorteuX ich nie szuka), XFS
 6. **Swap** — brak, partycja, plik
 7. **Desktop** — 8 wariantów: KDE, Xfce, LXQt, Cinnamon, MATE, GNOME, LXDE, COSMIC
 8. **GPU** — konfiguracja sterowników, opcjonalny moduł NVIDIA

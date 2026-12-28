@@ -298,6 +298,7 @@ a BIOS-only install). The two safe routes are (a) boot the installed system with
 
 ```bash
 bash tests/test_config.sh        # Config save/load round-trip + validation
+bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
 bash tests/test_hardware.sh      # GPU database lookups (TODO)
 bash tests/test_disk.sh          # Disk planning dry-run with sfdisk scripts (TODO)
 bash tests/test_checkpoint.sh    # Checkpoint set/reached/clear/validate (TODO)
@@ -504,6 +505,17 @@ tail -f /tmp/porteux-installer.log
 
 ## Known patterns and pitfalls
 
+- **PorteuX 3.0 boots with GRUB, not syslinux**, and that GRUB reads only fat, ext2 and iso9660. The kernel, initrd and
+  `grub.cfg` are copied to the ESP, otherwise a btrfs or xfs root ends at `grub>` (tested in a VM, 28.12.2026).
+- **btrfs root has NO subvolumes, on purpose.** PorteuX's initrd (`find_data` in `finit`) mounts every partition without
+  `subvol=` and looks for `/porteux/porteux.cfg` at its top level. Data inside `@` would install fine and never boot.
+- **Preset skip stops at `screen_user_config`** when anything in `ACCOUNT_VARS` (`lib/constants.sh`) is empty, then goes
+  to the summary. Going back from that screen ends the skip.
+- **Back never lands on `screen_preset_save`** (`run_wizard`): "No" there returned to the summary and its errors. ESC alone
+  is not enough — whiptail 0.52.24 ignores it. `dialog_yesno`: "No" is 1, ESC is 128 (gum) or 255 (dialog).
+- **gum splits `--selected` on commas** — escape them as `\,`.
+- **The wait for device nodes sits inside the `disk_execute_plan` loop, right after `sfdisk`**: `mkfs` is the next entry of
+  the same list.
 - `(( var++ ))` at var=0 returns exit 1 under `set -e` — always add `|| true`
 - `lib/constants.sh` uses `: "${VAR:=default}"` instead of `readonly` so tests can override
 - `lib/protection.sh` checks `$_PORTEUX_INSTALLER` — tests must export this

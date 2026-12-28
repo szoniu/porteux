@@ -36,7 +36,7 @@ bootloader_install() {
 }
 
 # _bootloader_install_efi — Configure EFI boot using the ISO's bundled EFI
-# syslinux. PorteuX ships NO GRUB: iso/EFI/BOOT/ contains bootx64.efi + *.c32 +
+# syslinux. PorteuX up to 2.x ships NO GRUB (3.0 does, see below): iso/EFI/BOOT/ contains bootx64.efi + *.c32 +
 # ldlinux.e64 + syslinux.cfg, and that syslinux.cfg does
 # `INCLUDE ../../boot/syslinux/porteux.cfg`. The INCLUDE path is relative to the
 # loader, so the ESP must hold BOTH /EFI/BOOT and /boot/syslinux. All boot config
@@ -65,6 +65,16 @@ _bootloader_install_efi() {
         # ${target}/boot/. recurses into the ESP mountpoint itself
         # (${target}/boot/efi) — cp rejects "copy a directory into itself".
         try "Copying boot files to ESP" cp -rL "${target}/boot/syslinux" "${esp}/boot/"
+    fi
+
+    # PorteuX 3.0 replaced syslinux with GRUB. Its bootx64.efi carries only the
+    # fat, ext2 and iso9660 modules, so a kernel left on a btrfs or xfs root is
+    # out of reach and the firmware ends at a "grub>" prompt. The loader looks
+    # for /boot/porteux/initrd.zst on any readable device — give it the ESP.
+    if [[ -d "${target}/boot/grub" ]]; then
+        mkdir -p "${esp}/boot"
+        try "Copying GRUB config, kernel and initrd to ESP" \
+            cp -rL "${target}/boot/grub" "${target}/boot/porteux" "${esp}/boot/"
     fi
 
     # Apply persistence + default boot mode + UMPC quirks to the cfg the firmware

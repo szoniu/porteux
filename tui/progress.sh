@@ -205,6 +205,10 @@ _resume_derive_partitions() {
         done < <(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null)
         [[ -n "${ROOT_PARTITION:-}" ]] && export ROOT_PARTITION && einfo "Resume: derived ROOT_PARTITION=${ROOT_PARTITION}"
     fi
+
+    # Nothing to derive on an empty disk, and that is not an error: ending on
+    # the bare test above returned 1 and set -e stopped every fresh install.
+    return 0
 }
 
 # _detect_and_handle_resume — Check for existing checkpoints and offer resume
