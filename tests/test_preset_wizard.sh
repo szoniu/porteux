@@ -207,6 +207,19 @@ _shrink_run() {
 assert_eq "dual-boot ze zmniejszaniem: czekanie dopiero po ostatnim sfdisk" \
     "sfdisk inne sfdisk czekaj:/dev/nieistnieje1 czekaj:/dev/nieistnieje4 inne" "$(_shrink_run)"
 
+# Partycja wymiany podana wcześniej w trybie manual nie należy do planu auto:
+# czekanie na nią przerywało instalację już po zapisaniu nowej tablicy.
+_stale_plan() {
+    (
+        TARGET_DISK=/dev/nieistnieje FILESYSTEM=ext4 SWAP_TYPE=zram PARTITION_SCHEME=auto
+        LUKS_ENABLED=no ENCRYPTION=none
+        SWAP_PARTITION=/dev/stary5 LUKS_PARTITION=/dev/stary6
+        disk_plan_auto >/dev/null 2>&1
+        echo "swap=[${SWAP_PARTITION}] luks=[${LUKS_PARTITION}]"
+    )
+}
+assert_eq "plan auto nie dziedziczy starych partycji" "swap=[] luks=[/dev/stary6]" "$(_stale_plan)"
+
 _missing_node() {
     (
         wait_for_block_device() { return 1; }
