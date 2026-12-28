@@ -66,6 +66,19 @@ _try_gum_backend() {
     return 1
 }
 
+# State of the terminal before the first gum window, as stty -g prints it
+_GUM_TTY_BEFORE=""
+
+# restore_terminal — Called when the installer exits, also on Ctrl-C in the middle
+# of a window: put the terminal back the way it was found
+restore_terminal() {
+    if [[ -n "${_GUM_TTY_BEFORE:-}" ]]; then
+        stty "${_GUM_TTY_BEFORE}" </dev/tty 2>/dev/null || true
+    else
+        stty echo </dev/tty 2>/dev/null || true
+    fi
+}
+
 # Set gum theme env vars to match existing dialogrc dark theme
 _setup_gum_theme() {
     # Tell termenv we have a dark background — prevents OSC 11 terminal queries
@@ -80,8 +93,8 @@ _setup_gum_theme() {
     # With echo off, responses are never displayed. _gum_drain_tty removes them
     # from the input buffer before each interactive gum command.
     # gum handles its own raw mode internally; echo is restored by cleanup or on exit.
+    _GUM_TTY_BEFORE=$(stty -g </dev/tty 2>/dev/null) || _GUM_TTY_BEFORE=""
     stty -echo </dev/tty 2>/dev/null || true
-    _GUM_ECHO_OFF=1
 
     # Accent: cyan (6), text: white (7), bg: default terminal
     export GUM_CHOOSE_CURSOR_FOREGROUND="6"
@@ -228,6 +241,54 @@ _gum_drain_tty() {
     while read -t 0.1 -rsn 1 _ </dev/tty 2>/dev/null; do :; done
 }
 
+# An answer given sooner than this (ms) was not an answer to what the window says:
+# gum itself needs some of that time to start, a person needs more to read.
+_GUM_TOO_FAST_MS=300
+
+# Returned by _gum_ask when the terminal's own responses kept closing the window
+_GUM_NO_ANSWER=125
+
+# _gum_ask <lines to choose from> <gum arguments...> — Run gum and print the answer.
+# The only place that starts gum to ask something. Returns the exit code of gum, or
+# _GUM_NO_ANSWER: ask with a plain prompt then.
+#
+# Enter is a carriage return, and a terminal in its normal mode turns it into a line
+# feed (icrnl). Pressed before gum has switched the terminal to raw mode it waited
+# as Ctrl+J, "down" to gum choose, and the next Enter confirmed the wrong item
+# (void#54). So the translation is off from before the drain until gum is done; it
+# has to be back on afterwards, or the plain prompts would never see an end of line.
+_gum_ask() {
+    local input="$1"; shift
+    local before answer="" rc took t0 attempt
+    before=$(stty -g </dev/tty 2>/dev/null) || before=""
+    for attempt in 1 2 3; do
+        stty -icrnl </dev/tty 2>/dev/null || true
+        _gum_drain_tty
+        t0=$(_gum_time_ms)
+        rc=0
+        if [[ "$1" == "choose" ]]; then
+            answer=$(printf '%s\n' "${input}" | gum "$@") || rc=$?
+        else
+            answer=$(gum "$@" </dev/tty) || rc=$?
+        fi
+        took=$(( $(_gum_time_ms) - t0 ))
+        if [[ -n "${before}" ]]; then
+            stty "${before}" </dev/tty 2>/dev/null || true
+        else
+            stty icrnl </dev/tty 2>/dev/null || true
+        fi
+        # Closed at once: a phantom ESC from a terminal response. Answered at once:
+        # a key meant for the previous window. Show it again.
+        if [[ ${rc} -ne 0 && ${took} -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+            rc=${_GUM_NO_ANSWER}
+        elif [[ ${rc} -ne 0 || ${took} -gt ${_GUM_TOO_FAST_MS} ]]; then
+            break
+        fi
+    done
+    if [[ ${rc} -eq 0 ]]; then printf '%s\n' "${answer}"; fi
+    return "${rc}"
+}
+
 # Backtitle bar at top of screen — matches dialog's backtitle
 _gum_backtitle() {
     gum style --foreground 6 --bold --width "${DIALOG_WIDTH}" \
@@ -303,27 +364,16 @@ dialog_msgbox() {
 dialog_yesno() {
     local title="$1" text="$2"
     if [[ "${DIALOG_CMD}" == "gum" ]]; then
-        local _gum_rc=0 _gum_attempt _choice
-        for _gum_attempt in 1 2 3; do
-            printf '\033[H\033[2J' >/dev/tty
-            _gum_backtitle
-            _gum_style_box "${title}" "${text}"
-            echo ""
-            _gum_drain_tty
-            local _t0; _t0=$(_gum_time_ms)
-            _gum_rc=0
-            _choice=$(printf 'Yes\nNo\n' | gum choose \
-                --cursor "▸ " --cursor.foreground 6 \
-                --selected.foreground 0 --selected.background 6 \
-                --no-show-help \
-                ) || _gum_rc=$?
-            if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} && ${_gum_attempt} -lt 3 ]]; then
-                # Exited in <=1s — likely phantom ESC from terminal response
-                continue
-            fi
-            break
-        done
-        if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+        local _gum_rc=0 _choice
+        printf '\033[H\033[2J' >/dev/tty
+        _gum_backtitle
+        _gum_style_box "${title}" "${text}"
+        echo ""
+        _choice=$(_gum_ask $'Yes\nNo' choose \
+            --cursor "▸ " --cursor.foreground 6 \
+            --selected.foreground 0 --selected.background 6 \
+            --no-show-help) || _gum_rc=$?
+        if [[ ${_gum_rc} -eq ${_GUM_NO_ANSWER} ]]; then
             # All retries exhausted by phantom ESC — fallback to plain prompt
             _gum_drain_tty
             stty echo </dev/tty 2>/dev/null || true
@@ -358,21 +408,10 @@ dialog_inputbox() {
         _gum_backtitle >/dev/tty
         _gum_style_box "${title}" "${text}" >/dev/tty
         echo "" >/dev/tty
-        local _gum_rc=0 _gum_attempt
-        for _gum_attempt in 1 2 3; do
-            _gum_drain_tty
-            local _t0; _t0=$(_gum_time_ms)
-            _gum_rc=0
-            result=$(gum input --value "${default}" --width 60 \
-                --prompt.foreground 6 --cursor.foreground 6 \
-                </dev/tty) || _gum_rc=$?
-            if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} && ${_gum_attempt} -lt 3 ]]; then
-                # Phantom ESC from terminal response — drain and retry
-                continue
-            fi
-            break
-        done
-        if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+        local _gum_rc=0
+        result=$(_gum_ask "" input --value "${default}" --width 60 \
+            --prompt.foreground 6 --cursor.foreground 6) || _gum_rc=$?
+        if [[ ${_gum_rc} -eq ${_GUM_NO_ANSWER} ]]; then
             # All retries exhausted by phantom ESC — fallback to plain read
             _gum_drain_tty
             stty echo </dev/tty 2>/dev/null || true
@@ -414,21 +453,10 @@ dialog_passwordbox() {
         _gum_backtitle >/dev/tty
         _gum_style_box "${title}" "${text}" >/dev/tty
         echo "" >/dev/tty
-        local _gum_rc=0 _gum_attempt
-        for _gum_attempt in 1 2 3; do
-            _gum_drain_tty
-            local _t0; _t0=$(_gum_time_ms)
-            _gum_rc=0
-            result=$(gum input --password --width 60 \
-                --prompt.foreground 6 --cursor.foreground 6 \
-                </dev/tty) || _gum_rc=$?
-            if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} && ${_gum_attempt} -lt 3 ]]; then
-                # Phantom ESC from terminal response — drain and retry
-                continue
-            fi
-            break
-        done
-        if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+        local _gum_rc=0
+        result=$(_gum_ask "" input --password --width 60 \
+            --prompt.foreground 6 --cursor.foreground 6) || _gum_rc=$?
+        if [[ ${_gum_rc} -eq ${_GUM_NO_ANSWER} ]]; then
             # All retries exhausted by phantom ESC — fallback to plain read
             _gum_drain_tty
             printf '  Password: ' >/dev/tty
@@ -475,25 +503,15 @@ dialog_menu() {
         done
         local header
         header=$(gum style --foreground 6 --bold "  ${title}")
-        local _gum_rc=0 _gum_attempt selected_line
-        for _gum_attempt in 1 2 3; do
-            _gum_drain_tty
-            local _t0; _t0=$(_gum_time_ms)
-            _gum_rc=0
-            selected_line=$(printf '%s\n' "${gum_lines[@]}" | \
-                gum choose --header "${header}" \
-                    --height "${DIALOG_LIST_HEIGHT}" \
-                    --no-show-help \
-                    --cursor "▸ " \
-                    --cursor.foreground 6 \
-                    --selected.foreground 0 --selected.background 6 \
-                ) || _gum_rc=$?
-            if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} && ${_gum_attempt} -lt 3 ]]; then
-                continue
-            fi
-            break
-        done
-        if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+        local _gum_rc=0 selected_line
+        selected_line=$(_gum_ask "$(printf '%s\n' "${gum_lines[@]}")" choose \
+            --header "${header}" \
+            --height "${DIALOG_LIST_HEIGHT}" \
+            --no-show-help \
+            --cursor "▸ " \
+            --cursor.foreground 6 \
+            --selected.foreground 0 --selected.background 6) || _gum_rc=$?
+        if [[ ${_gum_rc} -eq ${_GUM_NO_ANSWER} ]]; then
             # All retries exhausted — fallback to numbered list
             _gum_drain_tty
             stty echo </dev/tty 2>/dev/null || true
@@ -579,19 +597,10 @@ dialog_radiolist() {
         if [[ -n "${preselected_line}" ]]; then
             gum_args+=(--selected "${preselected_line//,/\\,}")  # comma: see dialog_checklist
         fi
-        local _gum_rc=0 _gum_attempt selected_line
-        for _gum_attempt in 1 2 3; do
-            _gum_drain_tty
-            local _t0; _t0=$(_gum_time_ms)
-            _gum_rc=0
-            selected_line=$(printf '%s\n' "${gum_lines[@]}" | \
-                gum choose "${gum_args[@]}") || _gum_rc=$?
-            if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} && ${_gum_attempt} -lt 3 ]]; then
-                continue
-            fi
-            break
-        done
-        if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+        local _gum_rc=0 selected_line
+        selected_line=$(_gum_ask "$(printf '%s\n' "${gum_lines[@]}")" \
+            choose "${gum_args[@]}") || _gum_rc=$?
+        if [[ ${_gum_rc} -eq ${_GUM_NO_ANSWER} ]]; then
             # All retries exhausted — fallback to numbered list
             _gum_drain_tty
             stty echo </dev/tty 2>/dev/null || true
@@ -684,19 +693,10 @@ dialog_checklist() {
             sel_joined="${sel_joined%,}"
             gum_args+=(--selected "${sel_joined}")
         fi
-        local _gum_rc=0 _gum_attempt selected_output _t0
-        for _gum_attempt in 1 2 3; do
-            _gum_drain_tty
-            _t0=$(_gum_time_ms)
-            _gum_rc=0
-            selected_output=$(printf '%s\n' "${gum_lines[@]}" | \
-                gum choose "${gum_args[@]}") || _gum_rc=$?
-            if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} && ${_gum_attempt} -lt 3 ]]; then
-                continue
-            fi
-            break
-        done
-        if [[ ${_gum_rc} -ne 0 && $(( $(_gum_time_ms) - _t0 )) -le ${_GUM_PHANTOM_ESC_MS} ]]; then
+        local _gum_rc=0 selected_output
+        selected_output=$(_gum_ask "$(printf '%s\n' "${gum_lines[@]}")" \
+            choose "${gum_args[@]}") || _gum_rc=$?
+        if [[ ${_gum_rc} -eq ${_GUM_NO_ANSWER} ]]; then
             # All retries exhausted — fallback to numbered multi-select list
             _gum_drain_tty
             stty echo </dev/tty 2>/dev/null || true
