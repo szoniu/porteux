@@ -203,8 +203,10 @@ _resume_derive_partitions() {
     # else's Linux, and disk_plan_dualboot formats whatever ROOT_PARTITION names.
     if [[ -z "${ROOT_PARTITION:-}" ]] && \
        { checkpoint_reached "disks" || { [[ "${MODE:-}" == "resume" ]] && _resume_target_has_system; }; }; then
-        ROOT_PARTITION="${RESUME_FOUND_PARTITION:-}"
-        while [[ -z "${ROOT_PARTITION}" ]] && read -r path fstype; do
+        if [[ "${RESUME_FOUND_PARTITION:-}" =~ ^"${TARGET_DISK}"p?[0-9]+$ ]]; then
+            ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
+        fi
+        while [[ -z "${ROOT_PARTITION:-}" ]] && read -r path fstype; do
             [[ -n "${path}" && "${path}" != "${ESP_PARTITION:-}" && "${fstype}" == "${fs}" ]] || continue
             ROOT_PARTITION="${path}"; break
         done < <(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null)

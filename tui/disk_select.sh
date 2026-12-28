@@ -276,14 +276,7 @@ screen_disk_select() {
     # whatever has that number on the disk selected now. unset, not "":
     # config_save writes empty values too.
     unset ROOT_PARTITION SHRINK_PARTITION SHRINK_PARTITION_FSTYPE SHRINK_NEW_SIZE_MIB
-    # Another disk than the earlier run was found on means a new install: its
-    # checkpoints would skip phases that never ran here.
-    if [[ -n "${RESUME_FOUND_PARTITION:-}" && "${RESUME_FOUND_PARTITION}" != /dev/mapper/* && \
-          "$(_partition_to_disk "${RESUME_FOUND_PARTITION:-}")" != "${TARGET_DISK}" ]]; then
-        RESUME_FOUND_PARTITION=""
-        checkpoint_clear
-    fi
-    if [[ -n "${RESUME_FOUND_PARTITION:-}" ]] && \
+    if [[ "${RESUME_FOUND_PARTITION:-}" =~ ^"${TARGET_DISK}"p?[0-9]+$ ]] && \
        { checkpoint_reached "disks" || _resume_target_has_system; }; then
         # --resume continues on the partition the earlier run has formatted, with
         # what was read from it. Checkpoints alone prove nothing: a run started
