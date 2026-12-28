@@ -56,10 +56,10 @@ fi
 STUBS="${TEST_TMPDIR}/bin"
 DONE="${TEST_TMPDIR}/done"
 mkdir -p "${STUBS}"
-for _cmd in mkfs.ext4 mkfs.btrfs mkfs.xfs mkfs.vfat mkswap partprobe blockdev udevadm \
-            e2fsck resize2fs; do
+for _cmd in mkfs.ext4 mkfs.btrfs mkfs.xfs mkfs.vfat mkswap partprobe udevadm e2fsck resize2fs; do
     printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${_cmd}" "${DONE}" > "${STUBS}/${_cmd}"
 done
+printf '#!/bin/sh\necho 512\n' > "${STUBS}/blockdev"   # sector size
 # sfdisk is real unless a scenario asks for a failure
 cat > "${STUBS}/sfdisk" <<STUB
 #!/usr/bin/env bash
@@ -81,12 +81,8 @@ disk_get_partition_used_mib() { echo 1000; }
 # partitions are missing: the first list here lacks the last one.
 lsblk() {
     local table
-    table="$("${SFDISK}" --dump "${TARGET_DISK}")"
-    if [[ "$*" == *SIZE* ]]; then
-        awk -v p="${!#}" '$1 == p { sub(/.*size= */, ""); sub(/,.*/, ""); print $0 * 512 }' <<< "${table}"
-        return 0
-    fi
-    table="$(awk -v i="${TARGET_DISK}" 'index($1, i) == 1 { print $1, "part" }' <<< "${table}")"
+    table="$("${SFDISK}" --dump "${TARGET_DISK}" \
+        | awk -v i="${TARGET_DISK}" 'index($1, i) == 1 { print $1, "part" }')"
     if [[ -e "${TEST_TMPDIR}/kernel-ready" ]]; then
         printf '%s\n' "${table}"
     else
@@ -98,6 +94,7 @@ lsblk() {
 # _disk <layout> — a 60 GiB image:
 #   hole    partitions 1, 2, 4, free space where 3 used to be
 #   tight   the same, but the free space is only 1 GiB
+#   holes   free areas of 8 and 6 GiB
 #   dense   partitions 1, 2, free space after them
 #   full    partitions 1, 3, no free space (3 is to be shrunk)
 _disk() {
@@ -107,6 +104,7 @@ _disk() {
     case "$1" in
         hole)  layout+='size=20GiB\nsize=15GiB, name=deleted\nsize=10GiB, name=someone-else\n'; gone=3 ;;
         tight) layout+='size=20GiB\nsize=1GiB, name=deleted\nname=someone-else\n'; gone=3 ;;
+        holes) layout+='start=8705MiB, size=10GiB\nstart=25089MiB\n' ;;
         dense) layout+='size=20GiB\n' ;;
         full)  layout+='size=100MiB, name=deleted\nname=someone-else\n'; gone=2 ;;
     esac
@@ -165,8 +163,10 @@ assert_eq "sfdisk created nothing: abort, nothing formatted" "ABORTED" "$(SFDISK
 assert_eq "... with a reason" "said why, partitions: 3" "$(_refused "found 0")"
 assert_eq "two new partitions: abort, nothing formatted" "ABORTED" "$(SFDISK_MODE=two _run dense)"
 assert_eq "... with a reason" "said why, partitions: 4" "$(_refused "found 2")"
-assert_eq "free space below the minimum: abort, nothing formatted" "ABORTED" "$(_run tight)"
-assert_eq "... with a reason" "said why, partitions: 4" "$(_refused "refusing to format it")"
+assert_eq "free space below the minimum: abort before changing the table" "ABORTED" "$(_run tight)"
+assert_eq "... with a reason" "said why, partitions: 3" "$(_refused "no partition has been created")"
+assert_eq "two free areas do not add up: the larger one counts" "8192" \
+    "$(_disk holes; DRY_RUN=0 disk_get_free_space_mib "${TARGET_DISK}")"
 assert_eq "unreadable table: abort before changing it" "ABORTED" "$(SFDISK_MODE=unreadable _run hole)"
 assert_eq "... with a reason" "said why, partitions: 3" "$(_refused "refusing to change it")"
 assert_eq "unknown filesystem: abort before changing the table" "ABORTED" "$(FS=reiserfs _run hole)"
@@ -226,34 +226,18 @@ assert_eq "an existing partition confirmed with ERASE is kept" "rc=0 ROOT_PARTIT
     "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 no /dev/dysk dual-boot existing /dev/dysk2 ERASE)"
 assert_eq "dual-boot, then the whole disk: nothing left over" "rc=0" \
     "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 ERASE /dev/dysk auto ERASE)"
-assert_eq "--resume: what was read from the installed system stays" "rc=0 SWAP_PARTITION=/dev/other9" \
+assert_eq "--resume: goes on where the earlier run was found" "rc=0 ROOT_PARTITION=/dev/found2 SWAP_PARTITION=/dev/other9" \
     "$(RESUME_FOUND_PARTITION=/dev/found2 _wizard /dev/dysk dual-boot new /dev/dysk dual-boot new)"
 
 # ---------------------------------------------------------------------------
-echo "=== Disks phase: which partition is mounted, which is formatted ==="
-
-# --resume through the wizard onto a disk that already holds the system: nothing
-# may be formatted, and the wizard has left ROOT_PARTITION unset.
-_resume_disks() {
-    (
-        MODE=resume RESUME_FOUND_PARTITION=/dev/found2
-        unset ROOT_PARTITION
-        _resume_target_has_system() { return 0; }
-        disk_execute_plan() { echo "FORMAT"; }
-        mount_filesystems() { echo "mount ${ROOT_PARTITION}"; }
-        maybe_exec() { :; }; checkpoint_migrate_to_target() { :; }; checkpoint_set() { :; }
-        _save_config_to_target() { :; }; log_relocate_to_target() { :; }
-        _execute_phase disks "Disks" 2>/dev/null | grep -E '^(FORMAT|mount)'
-    )
-}
-assert_eq "--resume mounts the partition the system was found on" "mount /dev/found2" "$(_resume_disks)"
-
+echo "=== Disks phase: the root partition is never a guess ==="
 # Fresh install next to another Linux on ext4: nothing may guess the root
 # partition before the disks phase, because the plan formats what it names.
 _root_at_disks_phase() {
     (
         [[ "$1" == done ]] && checkpoint_reached() { [[ "$1" == disks ]]; }
-        [[ "$1" == fresh ]] && checkpoint_reached() { return 1; }
+        [[ "$1" != done ]] && checkpoint_reached() { return 1; }
+        [[ "$1" == found ]] && RESUME_FOUND_PARTITION=/dev/dysk3
         unset ROOT_PARTITION; TARGET_DISK=/dev/dysk ESP_PARTITION=/dev/dysk1 FILESYSTEM=ext4
         lsblk() { printf '%s\n' "/dev/dysk1 vfat" "/dev/dysk2 ext4"; }
         _detect_and_handle_resume() { :; }; _show_phase_status() { :; }; checkpoint_set() { :; }
@@ -264,6 +248,7 @@ _root_at_disks_phase() {
 }
 assert_eq "fresh install: the other Linux is not taken as root" "[]" "$(_root_at_disks_phase fresh)"
 assert_eq "disks phase already done: root is recovered" "[/dev/dysk2]" "$(_root_at_disks_phase done)"
+assert_eq "--resume: root is where the earlier run was found" "[/dev/dysk3]" "$(_root_at_disks_phase found)"
 
 echo ""
 echo "=== Results ==="

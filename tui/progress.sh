@@ -40,10 +40,16 @@ screen_progress() {
     # remaining phases (bootloader, system_config, users) would write to the live
     # filesystem instead of the disk. mount_filesystems only mounts; no format.
     #
-    # Only once the disks phase is done. On a fresh dual-boot install this guess
-    # would name the first partition with a matching filesystem — somebody else's
-    # Linux — and disk_plan_dualboot formats whatever ROOT_PARTITION names.
-    if checkpoint_reached "disks"; then _resume_derive_partitions; fi
+    # Only when there is something to resume. On a fresh dual-boot install this
+    # guess would name the first partition with a matching filesystem — somebody
+    # else's Linux — and disk_plan_dualboot formats whatever ROOT_PARTITION names.
+    if [[ -n "${RESUME_FOUND_PARTITION:-}" ]]; then
+        : "${ROOT_PARTITION:=${RESUME_FOUND_PARTITION}}"
+        export ROOT_PARTITION
+    fi
+    if checkpoint_reached "disks" || [[ -n "${RESUME_FOUND_PARTITION:-}" ]]; then
+        _resume_derive_partitions
+    fi
     if checkpoint_reached "disks" && [[ -b "${ROOT_PARTITION:-}" ]] \
        && ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
         einfo "Resume: remounting target (${ROOT_PARTITION}) at ${MOUNTPOINT}..."
@@ -129,12 +135,6 @@ _execute_phase() {
                 ewarn "Resume: ${ROOT_PARTITION:-${RESUME_FOUND_PARTITION:-?}} already holds an"
                 ewarn "installed PorteuX system but the 'disks' checkpoint is missing."
                 ewarn "Refusing to reformat — mounting the existing system instead."
-                # The wizard may have cleared ROOT_PARTITION: mount the partition
-                # the system was just found on.
-                if [[ ! -b "${ROOT_PARTITION:-}" ]]; then
-                    ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
-                    export ROOT_PARTITION
-                fi
             else
                 einfo "Executing disk plan..."
                 disk_execute_plan

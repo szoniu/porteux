@@ -131,8 +131,11 @@ disk_plan_auto() {
 
 # --- Shrink helpers ---
 
-# disk_get_free_space_mib — Get total free (unallocated) space on disk in MiB
-# Returns 0 MiB if no free space or on error
+# disk_get_free_space_mib — Size of the largest single free area, in MiB
+# Returns 0 if there is none or on error.
+#
+# Not the total: sfdisk --append uses one area, so two 8 GiB holes are no place
+# for a 10 GiB system.
 disk_get_free_space_mib() {
     local disk="$1"
 
@@ -141,18 +144,16 @@ disk_get_free_space_mib() {
         return 0
     fi
 
-    local sectors sector_size total_free_sectors=0
+    local sectors sector_size largest=0
     sector_size=$(blockdev --getss "${disk}" 2>/dev/null) || sector_size=512
 
     while IFS= read -r line; do
         local s
         s=$(echo "${line}" | awk 'NF>=3 && $3 ~ /^[0-9]+$/ {print $3}') || true
-        if [[ -n "${s}" ]]; then
-            (( total_free_sectors += s )) || true
-        fi
+        if [[ -n "${s}" ]] && (( s > largest )); then largest=${s}; fi
     done < <(sfdisk --list-free "${disk}" 2>/dev/null)
 
-    echo $(( total_free_sectors * sector_size / 1024 / 1024 ))
+    echo $(( largest * sector_size / 1024 / 1024 ))
 }
 
 # disk_get_partition_size_mib — Get partition size in MiB
@@ -463,15 +464,7 @@ _disk_resolve_appended_root() {
     wait_for_block_device "${ROOT_PARTITION}" \
         || die "New partition ${ROOT_PARTITION} did not appear — refusing to format anything"
 
-    # 1 MiB of slack: aligning the start can cost that much of the space the
-    # shrink wizard has just freed.
-    local size_mib
-    size_mib=$(disk_get_partition_size_mib "${ROOT_PARTITION}")
-    if (( size_mib + 1 < PORTEUX_MIN_SIZE_MIB )); then
-        die "New partition ${ROOT_PARTITION} has only ${size_mib} MiB, PorteuX needs ${PORTEUX_MIN_SIZE_MIB} MiB — refusing to format it. Delete it and free more space."
-    fi
-
-    einfo "New root partition: ${ROOT_PARTITION} (${size_mib} MiB)"
+    einfo "New root partition: ${ROOT_PARTITION}"
 }
 
 # _wait_for_planned_partitions — block until every partition in the plan exists
@@ -529,6 +522,13 @@ disk_execute_plan() {
         if [[ "${DRY_RUN}" != "1" && "${_DUALBOOT_RESOLVE_ROOT}" == "1" && "${cmd}" == *"sfdisk --append"* ]]; then
             _DUALBOOT_PARTS_BEFORE="$(_disk_list_partitions "${TARGET_DISK}")" \
                 || die "Cannot read the partition table of ${TARGET_DISK} — refusing to change it"
+            # 1 MiB of slack: aligning the start can cost that much of the space
+            # the shrink wizard has just freed.
+            local free_mib
+            free_mib=$(disk_get_free_space_mib "${TARGET_DISK}")
+            if (( free_mib + 1 < PORTEUX_MIN_SIZE_MIB )); then
+                die "The largest free area on ${TARGET_DISK} has ${free_mib} MiB, PorteuX needs ${PORTEUX_MIN_SIZE_MIB} MiB — no partition has been created"
+            fi
         fi
 
         if [[ -n "${stdin_data}" ]]; then
