@@ -128,6 +128,9 @@ _unmount() {
       unmount_filesystems >/dev/null 2>&1; paste -sd'|' "${T}/umounts" )
 }
 assert_eq "nested first, the root last, nothing else" "umount ${MOUNTPOINT}/boot/efi|umount ${MOUNTPOINT}" "$(_unmount)"
+# Under set -e, as in install.sh: the log goes away together with the target
+set +e; ( set -e; LOG_FILE="${T}/gone/var/log/x.log"; _unmount >/dev/null; einfo "still here" ) > /dev/null 2>"${T}/err"; rc=$?; set -e
+assert_eq "messages after that do not end the run, although their log is gone" "0 1" "${rc} $(grep -c 'still here' "${T}/err" || true)"
 _other_root() { ( mountpoint() { return 0; }; findmnt() { echo "/dev/zz7[/@]"; }; ROOT_PARTITION=/dev/zz2 FILESYSTEM=ext4; mount_filesystems ) 2>&1 || echo "CODE $?"; }
 assert_contains "a root of another disk left at the mount point is not taken for ours" "CODE 1" "$(_other_root)"
 assert_contains "…and it says which" "holds '/dev/zz7'" "$(_other_root)"

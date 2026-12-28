@@ -11,7 +11,9 @@ _log() {
     timestamp="$(date '+%Y-%m-%d %H:%M:%S')"
 
     # Log to file (no colors)
-    echo "[${timestamp}] [${level}] ${msg}" >> "${LOG_FILE}" 2>/dev/null
+    # The log lies on the target disk. Once that is unmounted the file cannot be
+    # opened, and under set -e the next message ended a finished installation.
+    { echo "[${timestamp}] [${level}] ${msg}" >> "${LOG_FILE}"; } 2>/dev/null || true
 
     # Log to stderr (with colors if terminal)
     if [[ -t 2 ]]; then
