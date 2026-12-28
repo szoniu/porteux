@@ -298,6 +298,7 @@ a BIOS-only install). The two safe routes are (a) boot the installed system with
 
 ```bash
 bash tests/test_config.sh        # Config save/load round-trip + validation
+bash tests/test_dualboot_partition.sh # Dual-boot: only the partition sfdisk created gets formatted (image file)
 bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
 bash tests/test_hardware.sh      # GPU database lookups (TODO)
 bash tests/test_disk.sh          # Disk planning dry-run with sfdisk scripts (TODO)
@@ -531,7 +532,7 @@ tail -f /tmp/porteux-installer.log
 - **Persistence dir is split**: boot param uses `PORTEUX_PERSISTENCE_DIR` (`/porteux`); config is written to `PORTEUX_CHANGES_DIR` (`/porteux/changes`). Don't conflate them.
 - **EFI is syslinux, not GRUB**: the ISO ships `EFI/BOOT/bootx64.efi` whose `syslinux.cfg` does `INCLUDE ../../boot/syslinux/porteux.cfg`; the ESP needs BOTH `/EFI/BOOT` and `/boot/syslinux`. All boot config lives in `porteux.cfg` (single source for BIOS + EFI).
 - **Non-base locales need a module**: base glibc only has `C`/`en_US`. Selecting any other locale (pl_PL, de_DE, en_GB...) auto-downloads `08-multilanguage` (glibc-i18n) into the auto-loading `/porteux/modules/` (see `modules_ensure_locale_support`).
-- **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition list before/after, then format.
+- **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition list before/after, then format. Anything other than exactly one new partition aborts (`_disk_resolve_appended_root`); there is no fallback to "the last one".
 - **FAT32 filesystem option**: PorteuX can run from FAT32 (maximum USB portability), but this limits file sizes to 4 GB
 - **`changes=` must land on EVERY persistent boot label, not just DEFAULT**: the
   overlay holds the entire installed configuration (accounts, sudoers/polkit,

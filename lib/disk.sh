@@ -9,10 +9,17 @@ declare -ga DISK_STDIN=()
 
 # --- Phase 1: Planning ---
 
+# Dual-boot root created in free space: 1 = its device is still to be found
+# after sfdisk, and the partitions that were on the disk right before.
+_DUALBOOT_RESOLVE_ROOT=0
+_DUALBOOT_PARTS_BEFORE=""
+
 # disk_plan_reset — Clear the action queue
 disk_plan_reset() {
     DISK_ACTIONS=()
     DISK_STDIN=()
+    _DUALBOOT_RESOLVE_ROOT=0
+    _DUALBOOT_PARTS_BEFORE=""
 }
 
 # disk_plan_add — Add an action to the queue (no stdin)
@@ -283,10 +290,20 @@ disk_plan_shrink() {
     fi
 }
 
+# _disk_plan_dualboot_root — queue mkfs for ROOT_PARTITION
+_disk_plan_dualboot_root() {
+    case "${FILESYSTEM:-ext4}" in
+        ext4)  disk_plan_add "Format root as ext4"  mkfs.ext4 -L porteux "${ROOT_PARTITION}" ;;
+        btrfs) disk_plan_add "Format root as btrfs" mkfs.btrfs -f -L porteux "${ROOT_PARTITION}" ;;
+        xfs)   disk_plan_add "Format root as XFS"   mkfs.xfs -f -L porteux "${ROOT_PARTITION}" ;;
+        fat32) disk_plan_add "Format root as FAT32" mkfs.vfat -F 32 -n PORTEUX "${ROOT_PARTITION}" ;;
+        *)     die "Unsupported FILESYSTEM '${FILESYSTEM}' — cannot format ${ROOT_PARTITION}" ;;
+    esac
+}
+
 # disk_plan_dualboot — Generate dual-boot partitioning plan
 disk_plan_dualboot() {
     local disk="${TARGET_DISK}"
-    local fs="${FILESYSTEM:-ext4}"
 
     disk_plan_reset
 
@@ -298,39 +315,21 @@ disk_plan_dualboot() {
     # ESP is reused, never formatted
     einfo "Reusing existing ESP: ${ESP_PARTITION}"
 
-    DUALBOOT_CREATE_ROOT=0
-    DUALBOOT_ROOT_FS=""
-
     if [[ -z "${ROOT_PARTITION:-}" ]]; then
-        # Create the root partition in free space. sfdisk --append assigns the
-        # LOWEST FREE slot, which is NOT necessarily count+1 when GPT numbering has
-        # a gap (e.g. parts 1,2,4 -> append fills 3). Guessing the number here can
-        # point ROOT_PARTITION at an EXISTING partition and format someone else's
-        # OS. So we only schedule creation; the real device is detected (and then
-        # formatted) post-append in disk_execute_plan via a before/after diff.
+        # The NUMBER of the new partition cannot be known yet and must not be
+        # guessed: sfdisk --append takes the first free one. With partitions 1,
+        # 2, 4 it creates 3, while "how many there are + 1" and "the last one on
+        # the list" both say 4 — somebody else's data. So nothing that formats is
+        # planned here; disk_execute_plan finds the partition once it exists.
         disk_plan_add_stdin "Create root partition in free space" \
             "type=${GPT_TYPE_LINUX}, name=linux"$'\n' \
             sfdisk --append --force --no-reread "${disk}"
-        DUALBOOT_CREATE_ROOT=1
-        DUALBOOT_ROOT_FS="${fs}"
-
-        # Provisional name for plan display / dry-run only — overwritten after
-        # the partition is actually created and detected.
-        local existing_count part_prefix="${disk}"
-        existing_count=$(sfdisk --dump "${disk}" 2>/dev/null | grep -c "^${disk}") || existing_count=0
-        [[ "${disk}" =~ [0-9]$ ]] && part_prefix="${disk}p"
-        ROOT_PARTITION="${part_prefix}$(( existing_count + 1 ))"
+        _DUALBOOT_RESOLVE_ROOT=1
+        einfo "The new partition will be formatted as ${FILESYSTEM:-ext4} once sfdisk has created it"
     else
-        # Reusing an explicitly chosen existing partition as root — format it now.
-        case "${fs}" in
-            ext4)  disk_plan_add "Format root as ext4"  mkfs.ext4 -L porteux "${ROOT_PARTITION}" ;;
-            btrfs) disk_plan_add "Format root as btrfs" mkfs.btrfs -f -L porteux "${ROOT_PARTITION}" ;;
-            xfs)   disk_plan_add "Format root as XFS"   mkfs.xfs -f -L porteux "${ROOT_PARTITION}" ;;
-            fat32) disk_plan_add "Format root as FAT32" mkfs.vfat -F 32 -n PORTEUX "${ROOT_PARTITION}" ;;
-        esac
+        _disk_plan_dualboot_root
     fi
 
-    export ROOT_PARTITION DUALBOOT_CREATE_ROOT DUALBOOT_ROOT_FS
     einfo "Dual-boot plan generated"
 }
 
@@ -378,25 +377,6 @@ cleanup_target_disk() {
     einfo "Cleanup of ${disk} complete"
 }
 
-# _disk_list_partitions — Echo (sorted) partition device paths on disk $1.
-# Used to detect which partition sfdisk --append actually created.
-_disk_list_partitions() {
-    lsblk -lnpo NAME,TYPE "$1" 2>/dev/null | awk '$2=="part"{print $1}' | sort
-}
-
-# _disk_format_root — Format $1 as filesystem $2 (used for the dual-boot root that
-# is created + detected at execution time, not at plan time).
-_disk_format_root() {
-    local dev="$1" fs="$2"
-    case "${fs}" in
-        ext4)  try "Format root as ext4"  mkfs.ext4 -L porteux "${dev}" ;;
-        btrfs) try "Format root as btrfs" mkfs.btrfs -f -L porteux "${dev}" ;;
-        xfs)   try "Format root as XFS"   mkfs.xfs -f -L porteux "${dev}" ;;
-        fat32) try "Format root as FAT32" mkfs.vfat -F 32 -n PORTEUX "${dev}" ;;
-        *)     die "Unknown filesystem for root: ${fs}" ;;
-    esac
-}
-
 # wait_for_block_device — wait until a device node actually exists
 #
 # udev creates nodes asynchronously after partprobe, so "the partition table is
@@ -439,6 +419,59 @@ _reread_partition_table() {
     fi
 }
 
+# _disk_list_partitions — partition nodes of disk $1, one per line
+#
+# TYPE=part only: partprobe can make udev activate an LVM volume or a mapping on
+# somebody else's partition, and such a node is not a partition we created.
+_disk_list_partitions() {
+    lsblk -lnpo NAME,TYPE "$1" 2>/dev/null | awk '$2 == "part" { print $1 }' || true
+}
+
+# _disk_resolve_appended_root — find the partition `sfdisk --append` created
+#
+# Compares the disk with the list taken right before the append and demands
+# exactly one new partition. A wrong answer here means mkfs on somebody else's
+# data, so anything else aborts before the first formatting command.
+_disk_resolve_appended_root() {
+    local after="" part waited
+    local -a created=()
+
+    for (( waited = 0; waited < 10; waited++ )); do
+        created=()
+        after="$(_disk_list_partitions "${TARGET_DISK}")"
+        while IFS= read -r part; do
+            [[ -z "${part}" ]] && continue
+            [[ $'\n'"${_DUALBOOT_PARTS_BEFORE}"$'\n' == *$'\n'"${part}"$'\n'* ]] || created+=("${part}")
+        done <<< "${after}"
+        [[ ${#created[@]} -gt 0 ]] && break
+        # The kernel may still be busy with the old table — ask it again
+        sleep 1
+        _reread_partition_table
+    done
+
+    if [[ ${#created[@]} -ne 1 ]]; then
+        eerror "Expected exactly one new partition on ${TARGET_DISK}, found ${#created[@]}"
+        eerror "  before: ${_DUALBOOT_PARTS_BEFORE//$'\n'/ }"
+        eerror "  after:  ${after//$'\n'/ }"
+        die "Cannot tell which partition was just created on ${TARGET_DISK} — refusing to format anything"
+    fi
+
+    ROOT_PARTITION="${created[0]}"
+    export ROOT_PARTITION
+    wait_for_block_device "${ROOT_PARTITION}" \
+        || die "New partition ${ROOT_PARTITION} did not appear — refusing to format anything"
+
+    # 1 MiB of slack: aligning the start can cost that much of the space the
+    # shrink wizard has just freed.
+    local size_mib
+    size_mib=$(disk_get_partition_size_mib "${ROOT_PARTITION}")
+    if (( size_mib + 1 < PORTEUX_MIN_SIZE_MIB )); then
+        die "New partition ${ROOT_PARTITION} has only ${size_mib} MiB, PorteuX needs ${PORTEUX_MIN_SIZE_MIB} MiB — refusing to format it. Delete it and free more space."
+    fi
+
+    einfo "New root partition: ${ROOT_PARTITION} (${size_mib} MiB)"
+}
+
 # _wait_for_planned_partitions — block until every partition in the plan exists
 #
 # A function of its own so tests can run it: inside disk_execute_plan it only
@@ -449,14 +482,6 @@ _wait_for_planned_partitions() {
                  "${SWAP_PARTITION:-}"; do
         [[ -z "${_part}" ]] && continue
         wait_for_block_device "${_part}" && continue
-
-        # Dual-boot is the one case where a missing node is expected rather
-        # than fatal: `sfdisk --append` may hand out a different number than
-        # planned, and disk_execute_plan detects the real one right after.
-        if [[ "${PARTITION_SCHEME:-}" == "dual-boot" && "${_part}" == "${ROOT_PARTITION:-}" ]]; then
-            ewarn "Partition ${_part} did not appear — will try to detect the actual one below"
-            continue
-        fi
         die "Partition ${_part} did not appear after partprobe — the kernel has not picked up the new partition table. The next step would operate on a device that does not exist."
     done
 }
@@ -489,13 +514,6 @@ disk_execute_plan() {
 
     disk_plan_show
 
-    # Dual-boot created-root: snapshot existing partitions so we can detect the one
-    # sfdisk --append actually creates (its number is unpredictable with GPT gaps).
-    local _db_before=""
-    if [[ "${DUALBOOT_CREATE_ROOT:-0}" == "1" && "${DRY_RUN}" != "1" ]]; then
-        _db_before="$(_disk_list_partitions "${TARGET_DISK}")"
-    fi
-
     local i
     for (( i = 0; i < ${#DISK_ACTIONS[@]}; i++ )); do
         local entry="${DISK_ACTIONS[$i]}"
@@ -504,6 +522,13 @@ disk_execute_plan() {
         local stdin_data="${DISK_STDIN[$i]:-}"
 
         einfo "[$((i + 1))/${#DISK_ACTIONS[@]}] ${desc}"
+
+        # What is on the disk right before the append. Read again first: the
+        # kernel must not be missing a partition the table already has.
+        if [[ "${DRY_RUN}" != "1" && "${_DUALBOOT_RESOLVE_ROOT}" == "1" && "${cmd}" == *"sfdisk --append"* ]]; then
+            _reread_partition_table
+            _DUALBOOT_PARTS_BEFORE="$(_disk_list_partitions "${TARGET_DISK}")"
+        fi
 
         if [[ -n "${stdin_data}" ]]; then
             try "${desc}" bash -c "printf '%s' $(printf '%q' "${stdin_data}") | ${cmd}"
@@ -519,6 +544,13 @@ disk_execute_plan() {
             # Only after the LAST table write: when a partition is shrunk
             # first, the one appended next does not exist yet.
             if ! _sfdisk_ahead "$(( i + 1 ))"; then
+                # The new root partition exists now: find it and queue what
+                # formats it — this same loop runs those actions next.
+                if [[ "${_DUALBOOT_RESOLVE_ROOT}" == "1" ]]; then
+                    _disk_resolve_appended_root
+                    _DUALBOOT_RESOLVE_ROOT=0
+                    _disk_plan_dualboot_root
+                fi
                 _wait_for_planned_partitions
             fi
         fi
@@ -528,35 +560,6 @@ disk_execute_plan() {
     if [[ "${DRY_RUN}" != "1" ]]; then
         _reread_partition_table
         _wait_for_planned_partitions
-        # A partition appended for dual-boot is not in the plan by name, so the
-        # wait above cannot cover it — give udev a moment before resolving it.
-        sleep 2
-
-        # Dual-boot created-root: detect the newly created partition by diffing the
-        # partition list before/after the append, then format it. We never reuse
-        # the provisional guessed number — it could point at an existing OS.
-        if [[ "${DUALBOOT_CREATE_ROOT:-0}" == "1" ]]; then
-            local _db_after _db_new=""
-            _db_after="$(_disk_list_partitions "${TARGET_DISK}")"
-            _db_new="$(comm -13 <(printf '%s\n' "${_db_before}") <(printf '%s\n' "${_db_after}") | head -1)"
-            if [[ -n "${_db_new}" && -b "${_db_new}" ]]; then
-                ROOT_PARTITION="${_db_new}"
-                einfo "Detected newly created root partition: ${ROOT_PARTITION}"
-            else
-                # Fallback: highest-numbered partition from the sfdisk dump.
-                local _last
-                _last=$(sfdisk --dump "${TARGET_DISK}" 2>/dev/null \
-                    | grep "^${TARGET_DISK}" | tail -1 | awk '{print $1}') || true
-                if [[ -n "${_last}" && -b "${_last}" ]]; then
-                    ROOT_PARTITION="${_last}"
-                    ewarn "Diff detection failed; using last partition: ${ROOT_PARTITION}"
-                else
-                    die "Could not determine the created root partition on ${TARGET_DISK}"
-                fi
-            fi
-            export ROOT_PARTITION
-            _disk_format_root "${ROOT_PARTITION}" "${DUALBOOT_ROOT_FS:-${FILESYSTEM:-ext4}}"
-        fi
     fi
 
     einfo "All disk operations completed"

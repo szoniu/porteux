@@ -272,6 +272,14 @@ screen_disk_select() {
 
     case "${scheme}" in
         dual-boot)
+            # Everything below is asked again, so an answer from an earlier pass
+            # must not survive: a partition the user refused to ERASE would be
+            # formatted after choosing "new", and an old shrink would run on
+            # whatever has that number on the disk selected now. unset, not "":
+            # config_save writes empty values too.
+            unset ROOT_PARTITION
+            unset SHRINK_PARTITION SHRINK_PARTITION_FSTYPE SHRINK_NEW_SIZE_MIB
+
             # Reuse existing ESP
             if [[ -n "${WINDOWS_ESP:-}" ]]; then
                 ESP_PARTITION="${WINDOWS_ESP}"
