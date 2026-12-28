@@ -270,6 +270,23 @@ screen_disk_select() {
     PARTITION_SCHEME="${scheme}"
     export PARTITION_SCHEME
 
+    # Every scheme asks for these again or plans them itself, so an answer from
+    # an earlier pass must not survive: a partition the user refused to ERASE
+    # would be formatted after choosing "new", and an old shrink would run on
+    # whatever has that number on the disk selected now. unset, not "":
+    # config_save writes empty values too.
+    unset ROOT_PARTITION SHRINK_PARTITION SHRINK_PARTITION_FSTYPE SHRINK_NEW_SIZE_MIB
+    if _resume_found_on_target && \
+       { checkpoint_reached "disks" || _resume_target_has_system; }; then
+        # --resume continues on the partition the earlier run has formatted, with
+        # what was read from it. Checkpoints alone prove nothing: a run started
+        # from an installed Linux and stopped early leaves them in its /tmp.
+        ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
+        export ROOT_PARTITION
+    else
+        unset SWAP_PARTITION
+    fi
+
     case "${scheme}" in
         dual-boot)
             # Reuse existing ESP
@@ -334,8 +351,9 @@ Type ERASE in the next dialog to confirm."
                     fi
 
                     export ROOT_PARTITION
-                else
+                elif [[ -z "${ROOT_PARTITION:-}" ]]; then
                     # "Create new" — check free space, launch shrink wizard if needed
+                    # (nothing to create when --resume has kept its partition)
                     local free_mib
                     free_mib=$(disk_get_free_space_mib "${TARGET_DISK}")
                     if [[ ${free_mib} -lt ${PORTEUX_MIN_SIZE_MIB} ]]; then

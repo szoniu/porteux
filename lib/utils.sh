@@ -848,6 +848,12 @@ generate_password_hash() {
     { eerror "Cannot generate password hash: neither openssl nor mkpasswd available"; return 1; }
 }
 
+# _resume_found_on_target — is the partition the earlier run was found on part of
+# the disk selected now? In the wizard the user may have picked another one.
+_resume_found_on_target() {
+    [[ "${RESUME_FOUND_PARTITION:-}" =~ ^"${TARGET_DISK:-}"p?[0-9]+$ ]]
+}
+
 # _resume_target_has_system — True if the planned root partition already holds
 # an installed PorteuX system. A missing 'disks' checkpoint does NOT mean the
 # disk is empty: checkpoint-migration glitches, checkpoint_validate pruning or
@@ -866,7 +872,7 @@ _resume_target_has_system() {
     [[ "${DRY_RUN:-0}" == "1" ]] && return 1
 
     local root="${ROOT_PARTITION:-}"
-    [[ -b "${root}" ]] || root="${RESUME_FOUND_PARTITION:-}"
+    if [[ ! -b "${root}" ]] && _resume_found_on_target; then root="${RESUME_FOUND_PARTITION}"; fi
     [[ -b "${root}" ]] || return 1
 
     local probe found=1 opt

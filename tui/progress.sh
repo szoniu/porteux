@@ -197,13 +197,25 @@ _resume_derive_partitions() {
         [[ -n "${ESP_PARTITION:-}" ]] && export ESP_PARTITION && einfo "Resume: derived ESP_PARTITION=${ESP_PARTITION}"
     fi
 
-    # Root: first partition matching the chosen filesystem, excluding the ESP.
-    if [[ -z "${ROOT_PARTITION:-}" ]]; then
+    # Root: where the earlier run was found, if it is on this disk and that run got
+    # as far as formatting it.
+    if [[ -z "${ROOT_PARTITION:-}" ]] && _resume_found_on_target && \
+       { checkpoint_reached "disks" || { [[ "${MODE:-}" == "resume" ]] && _resume_target_has_system; }; }; then
+        ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
+    fi
+    # Else the first partition matching the chosen filesystem, excluding the ESP.
+    # Only when the disks phase is done and will be skipped: this guess can name
+    # somebody else's Linux, and disk_plan_dualboot formats whatever
+    # ROOT_PARTITION names.
+    if [[ -z "${ROOT_PARTITION:-}" ]] && checkpoint_reached "disks"; then
         while read -r path fstype; do
             [[ -n "${path}" && "${path}" != "${ESP_PARTITION:-}" && "${fstype}" == "${fs}" ]] || continue
             ROOT_PARTITION="${path}"; break
         done < <(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null)
-        [[ -n "${ROOT_PARTITION:-}" ]] && export ROOT_PARTITION && einfo "Resume: derived ROOT_PARTITION=${ROOT_PARTITION}"
+    fi
+    if [[ -n "${ROOT_PARTITION:-}" ]]; then
+        export ROOT_PARTITION
+        einfo "Resume: ROOT_PARTITION=${ROOT_PARTITION}"
     fi
 
     # Nothing to derive on an empty disk, and that is not an error: ending on
