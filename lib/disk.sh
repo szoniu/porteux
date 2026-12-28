@@ -397,6 +397,70 @@ _disk_format_root() {
     esac
 }
 
+# wait_for_block_device — wait until a device node actually exists
+#
+# udev creates nodes asynchronously after partprobe, so "the partition table is
+# written" and "the device node is usable" are two different moments. Returns 0
+# as soon as the node is there, non-zero if it never shows up within `timeout`
+# seconds (default 10) — so the caller can abort instead of formatting a path
+# that does not exist.
+#
+# udevadm is not on every live medium; the [[ -b ]] loop works without it, which
+# is why the settle call is tolerant and doubles as the delay when present.
+wait_for_block_device() {
+    local dev="$1"
+    local timeout="${2:-10}"
+    local waited=0
+
+    [[ -z "${dev}" ]] && return 0
+
+    while (( waited < timeout )); do
+        [[ -b "${dev}" ]] && return 0
+        # settle first (it returns as soon as the queue drains), re-check, and
+        # only then spend a second. Using settle AS the delay looked tidier but
+        # made the timeout meaningless: with an empty udev queue it returns
+        # instantly, so the whole loop burned through in microseconds and the
+        # helper degenerated into the very race it exists to remove.
+        udevadm settle --timeout=1 >/dev/null 2>&1 || true
+        [[ -b "${dev}" ]] && return 0
+        sleep 1
+        (( waited++ )) || true
+    done
+
+    [[ -b "${dev}" ]]
+}
+
+# _reread_partition_table — make the kernel pick up a freshly written table
+_reread_partition_table() {
+    if command -v partprobe &>/dev/null; then
+        partprobe "${TARGET_DISK}" 2>/dev/null || true
+    else
+        blockdev --rereadpt "${TARGET_DISK}" 2>/dev/null || true
+    fi
+}
+
+# _wait_for_planned_partitions — block until every partition in the plan exists
+#
+# A function of its own so tests can run it: inside disk_execute_plan it only
+# runs under DRY_RUN=0, next to a real sfdisk and mkfs.
+_wait_for_planned_partitions() {
+    local _part
+    for _part in "${ESP_PARTITION:-}" "${BOOT_PARTITION:-}" "${ROOT_PARTITION:-}" \
+                 "${SWAP_PARTITION:-}"; do
+        [[ -z "${_part}" ]] && continue
+        wait_for_block_device "${_part}" && continue
+
+        # Dual-boot is the one case where a missing node is expected rather
+        # than fatal: `sfdisk --append` may hand out a different number than
+        # planned, and disk_execute_plan detects the real one right after.
+        if [[ "${PARTITION_SCHEME:-}" == "dual-boot" && "${_part}" == "${ROOT_PARTITION:-}" ]]; then
+            ewarn "Partition ${_part} did not appear — will try to detect the actual one below"
+            continue
+        fi
+        die "Partition ${_part} did not appear after partprobe — the kernel has not picked up the new partition table. The next step would operate on a device that does not exist."
+    done
+}
+
 # disk_execute_plan — Execute all planned disk operations
 disk_execute_plan() {
     if [[ ${#DISK_ACTIONS[@]} -eq 0 ]]; then
@@ -437,15 +501,22 @@ disk_execute_plan() {
         else
             try "${desc}" bash -c "${cmd}"
         fi
+
+        # The race is HERE, not after the loop: sfdisk writes the table and the
+        # very next action (mkfs, luksFormat) opens a node udev may not have
+        # created yet — both are entries in this same DISK_ACTIONS list.
+        if [[ "${DRY_RUN}" != "1" && "${cmd}" == *sfdisk* ]]; then
+            _reread_partition_table
+            _wait_for_planned_partitions
+        fi
     done
 
     # Ensure kernel recognizes new partitions
     if [[ "${DRY_RUN}" != "1" ]]; then
-        if command -v partprobe &>/dev/null; then
-            partprobe "${TARGET_DISK}" 2>/dev/null || true
-        else
-            blockdev --rereadpt "${TARGET_DISK}" 2>/dev/null || true
-        fi
+        _reread_partition_table
+        _wait_for_planned_partitions
+        # A partition appended for dual-boot is not in the plan by name, so the
+        # wait above cannot cover it — give udev a moment before resolving it.
         sleep 2
 
         # Dual-boot created-root: detect the newly created partition by diffing the
@@ -480,7 +551,7 @@ disk_execute_plan() {
 
 # --- Mount/unmount ---
 
-# mount_filesystems — Mount root, ESP, and btrfs subvolumes
+# mount_filesystems — Mount root and ESP
 mount_filesystems() {
     einfo "Mounting filesystems..."
 
@@ -491,54 +562,10 @@ mount_filesystems() {
 
     mkdir -p "${MOUNTPOINT}"
 
-    local fs="${FILESYSTEM:-ext4}"
-
-    if [[ "${fs}" == "btrfs" ]]; then
-        # Mount btrfs root to create subvolumes
-        try "Mounting btrfs root" mount "${ROOT_PARTITION}" "${MOUNTPOINT}"
-
-        # Create subvolumes
-        if [[ -n "${BTRFS_SUBVOLUMES:-}" ]]; then
-            local IFS=':'
-            local -a parts
-            read -ra parts <<< "${BTRFS_SUBVOLUMES}"
-            local idx
-            for (( idx = 0; idx < ${#parts[@]}; idx += 2 )); do
-                local subvol="${parts[$idx]}"
-                if ! btrfs subvolume list "${MOUNTPOINT}" 2>/dev/null | grep -q " ${subvol}$"; then
-                    try "Creating btrfs subvolume ${subvol}" \
-                        btrfs subvolume create "${MOUNTPOINT}/${subvol}"
-                fi
-            done
-        fi
-
-        # Unmount and remount with subvolumes
-        umount "${MOUNTPOINT}"
-
-        # Mount @ subvolume as root
-        try "Mounting @ subvolume" \
-            mount -o subvol=@,compress=zstd,noatime "${ROOT_PARTITION}" "${MOUNTPOINT}"
-
-        # Mount other subvolumes
-        if [[ -n "${BTRFS_SUBVOLUMES:-}" ]]; then
-            local IFS=':'
-            local -a parts
-            read -ra parts <<< "${BTRFS_SUBVOLUMES}"
-            local idx
-            for (( idx = 0; idx < ${#parts[@]}; idx += 2 )); do
-                local subvol="${parts[$idx]}"
-                local mpoint="${parts[$((idx + 1))]}"
-                [[ "${subvol}" == "@" ]] && continue
-                mkdir -p "${MOUNTPOINT}${mpoint}"
-                try "Mounting subvolume ${subvol} at ${mpoint}" \
-                    mount -o "subvol=${subvol},compress=zstd,noatime" \
-                    "${ROOT_PARTITION}" "${MOUNTPOINT}${mpoint}"
-            done
-        fi
-    else
-        # Simple mount for ext4/xfs
-        try "Mounting root filesystem" mount "${ROOT_PARTITION}" "${MOUNTPOINT}"
-    fi
+    # btrfs included: no subvolumes on purpose. PorteuX's initrd mounts every
+    # partition without subvol= and looks for /porteux/porteux.cfg at the top
+    # level, so data inside a @ subvolume would install fine and never boot.
+    try "Mounting root filesystem" mount "${ROOT_PARTITION}" "${MOUNTPOINT}"
 
     # Mount ESP
     local esp_mount="${MOUNTPOINT}/boot/efi"

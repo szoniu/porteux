@@ -18,7 +18,7 @@ screen_filesystem_select() {
     choice=$(dialog_radiolist "Filesystem" \
         "ext4"  "ext4 — stable, widely supported (recommended)"  "on" \
         "fat32" "FAT32 — maximum portability (USB drives)"       "off" \
-        "btrfs" "btrfs — snapshots, compression"                 "off" \
+        "btrfs" "btrfs — copy-on-write, checksums"                "off" \
         "xfs"   "XFS — high performance, large files"            "off") || return ${TUI_BACK}
 
     export FILESYSTEM="${choice}"

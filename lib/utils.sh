@@ -550,17 +550,6 @@ _infer_from_fstab() {
                     btrfs)
                         FILESYSTEM="btrfs"
                         export FILESYSTEM
-                        # Collect btrfs subvolume mappings from fstab
-                        if [[ "${opts}" =~ subvol=([^,]+) ]]; then
-                            local _subvol="${BASH_REMATCH[1]}"
-                            local _mpt="${mpoint}"
-                            if [[ -z "${BTRFS_SUBVOLUMES:-}" ]]; then
-                                BTRFS_SUBVOLUMES="${_subvol}:${_mpt}"
-                            else
-                                BTRFS_SUBVOLUMES="${BTRFS_SUBVOLUMES}:${_subvol}:${_mpt}"
-                            fi
-                            export BTRFS_SUBVOLUMES
-                        fi
                         ;;
                 esac
                 ;;
@@ -571,15 +560,6 @@ _infer_from_fstab() {
                 fi
                 ;;
         esac
-
-        # Collect btrfs subvolume mappings for non-root mount points
-        if [[ "${fstype}" == "btrfs" && "${mpoint}" != "/" && "${opts}" =~ subvol=([^,]+) ]]; then
-            local _subvol="${BASH_REMATCH[1]}"
-            if [[ -n "${BTRFS_SUBVOLUMES:-}" ]]; then
-                BTRFS_SUBVOLUMES="${BTRFS_SUBVOLUMES}:${_subvol}:${mpoint}"
-                export BTRFS_SUBVOLUMES
-            fi
-        fi
 
         # Swap detection by fstype
         if [[ "${fstype}" == "swap" && -n "${dev}" && ! "${dev}" =~ ^UUID= ]]; then
