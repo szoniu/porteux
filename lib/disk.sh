@@ -297,7 +297,6 @@ _disk_plan_dualboot_root() {
         btrfs) disk_plan_add "Format root as btrfs" mkfs.btrfs -f -L porteux "${ROOT_PARTITION}" ;;
         xfs)   disk_plan_add "Format root as XFS"   mkfs.xfs -f -L porteux "${ROOT_PARTITION}" ;;
         fat32) disk_plan_add "Format root as FAT32" mkfs.vfat -F 32 -n PORTEUX "${ROOT_PARTITION}" ;;
-        *)     die "Unsupported FILESYSTEM '${FILESYSTEM}' — cannot format ${ROOT_PARTITION}" ;;
     esac
 }
 
@@ -306,6 +305,12 @@ disk_plan_dualboot() {
     local disk="${TARGET_DISK}"
 
     disk_plan_reset
+
+    # Checked before anything is planned: mkfs comes after the table has changed
+    case "${FILESYSTEM:-ext4}" in
+        ext4|btrfs|xfs|fat32) ;;
+        *) die "Unsupported FILESYSTEM '${FILESYSTEM}' — nothing has been changed on ${disk}" ;;
+    esac
 
     # Shrink existing partition first if requested
     if [[ -n "${SHRINK_PARTITION:-}" ]]; then
@@ -419,12 +424,13 @@ _reread_partition_table() {
     fi
 }
 
-# _disk_list_partitions — partition nodes of disk $1, one per line
+# _disk_list_partitions — partitions in the table on disk $1, one node per line
 #
-# TYPE=part only: partprobe can make udev activate an LVM volume or a mapping on
-# somebody else's partition, and such a node is not a partition we created.
+# Read from the disk itself, not from the kernel (lsblk): udev re-reads the table
+# whenever sfdisk closes the disk, and for a moment the kernel has no partitions
+# at all. A list taken then would make somebody else's partition look new.
 _disk_list_partitions() {
-    lsblk -lnpo NAME,TYPE "$1" 2>/dev/null | awk '$2 == "part" { print $1 }' || true
+    sfdisk --dump "$1" 2>/dev/null | awk -v disk="$1" 'index($1, disk) == 1 { print $1 }'
 }
 
 # _disk_resolve_appended_root — find the partition `sfdisk --append` created
@@ -433,21 +439,15 @@ _disk_list_partitions() {
 # exactly one new partition. A wrong answer here means mkfs on somebody else's
 # data, so anything else aborts before the first formatting command.
 _disk_resolve_appended_root() {
-    local after="" part waited
+    local after part
     local -a created=()
 
-    for (( waited = 0; waited < 10; waited++ )); do
-        created=()
-        after="$(_disk_list_partitions "${TARGET_DISK}")"
-        while IFS= read -r part; do
-            [[ -z "${part}" ]] && continue
-            [[ $'\n'"${_DUALBOOT_PARTS_BEFORE}"$'\n' == *$'\n'"${part}"$'\n'* ]] || created+=("${part}")
-        done <<< "${after}"
-        [[ ${#created[@]} -gt 0 ]] && break
-        # The kernel may still be busy with the old table — ask it again
-        sleep 1
-        _reread_partition_table
-    done
+    after="$(_disk_list_partitions "${TARGET_DISK}")" \
+        || die "Cannot read the partition table of ${TARGET_DISK} — refusing to format anything"
+    while IFS= read -r part; do
+        [[ -z "${part}" ]] && continue
+        [[ $'\n'"${_DUALBOOT_PARTS_BEFORE}"$'\n' == *$'\n'"${part}"$'\n'* ]] || created+=("${part}")
+    done <<< "${after}"
 
     if [[ ${#created[@]} -ne 1 ]]; then
         eerror "Expected exactly one new partition on ${TARGET_DISK}, found ${#created[@]}"
@@ -458,6 +458,8 @@ _disk_resolve_appended_root() {
 
     ROOT_PARTITION="${created[0]}"
     export ROOT_PARTITION
+    # Let udev finish with the new table, or the node can vanish again under mkfs
+    udevadm settle --timeout=10 >/dev/null 2>&1 || true
     wait_for_block_device "${ROOT_PARTITION}" \
         || die "New partition ${ROOT_PARTITION} did not appear — refusing to format anything"
 
@@ -523,11 +525,10 @@ disk_execute_plan() {
 
         einfo "[$((i + 1))/${#DISK_ACTIONS[@]}] ${desc}"
 
-        # What is on the disk right before the append. Read again first: the
-        # kernel must not be missing a partition the table already has.
+        # What is on the disk right before the append
         if [[ "${DRY_RUN}" != "1" && "${_DUALBOOT_RESOLVE_ROOT}" == "1" && "${cmd}" == *"sfdisk --append"* ]]; then
-            _reread_partition_table
-            _DUALBOOT_PARTS_BEFORE="$(_disk_list_partitions "${TARGET_DISK}")"
+            _DUALBOOT_PARTS_BEFORE="$(_disk_list_partitions "${TARGET_DISK}")" \
+                || die "Cannot read the partition table of ${TARGET_DISK} — refusing to change it"
         fi
 
         if [[ -n "${stdin_data}" ]]; then

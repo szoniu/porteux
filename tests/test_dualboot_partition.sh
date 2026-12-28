@@ -2,9 +2,10 @@
 # tests/test_dualboot_partition.sh — dual-boot formats only the partition it created
 #
 # Runs the real disk_execute_plan and the real sfdisk, but on an image FILE.
-# mkfs is a stub that only records its arguments, and
-# lsblk answers from the image, so no block device is ever touched.
+# Everything else that writes is a stub that only records its arguments, so no
+# block device is ever touched.
 set -euo pipefail
+shopt -s inherit_errexit   # as in install.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_TMPDIR="$(mktemp -d)"
@@ -26,6 +27,7 @@ source "${LIB_DIR}/dialog.sh"
 source "${LIB_DIR}/config.sh"
 source "${LIB_DIR}/disk.sh"
 source "${TUI_DIR}/disk_select.sh"
+source "${TUI_DIR}/progress.sh"
 
 PASS=0
 FAIL=0
@@ -37,17 +39,6 @@ assert_eq() {
         (( PASS++ )) || true
     else
         echo "  FAIL: ${desc} — expected '${expected}', got '${actual}'"
-        (( FAIL++ )) || true
-    fi
-}
-
-assert_contains() {
-    local desc="$1" needle="$2" haystack="$3"
-    if [[ "${haystack}" == *"${needle}"* ]]; then
-        echo "  PASS: ${desc}"
-        (( PASS++ )) || true
-    else
-        echo "  FAIL: ${desc} — '${needle}' not found in '${haystack}'"
         (( FAIL++ )) || true
     fi
 }
@@ -65,20 +56,18 @@ fi
 STUBS="${TEST_TMPDIR}/bin"
 DONE="${TEST_TMPDIR}/done"
 mkdir -p "${STUBS}"
-for _cmd in mkfs.ext4 mkfs.btrfs mkfs.xfs mkfs.vfat mkswap partprobe blockdev; do
-    printf '#!/bin/sh\ncat >/dev/null 2>&1 </dev/null\necho "%s $*" >> "%s"\n' "${_cmd}" "${DONE}" \
-        > "${STUBS}/${_cmd}"
+for _cmd in mkfs.ext4 mkfs.btrfs mkfs.xfs mkfs.vfat mkswap partprobe blockdev udevadm \
+            e2fsck resize2fs; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${_cmd}" "${DONE}" > "${STUBS}/${_cmd}"
 done
-# sfdisk is real unless a scenario asks for it to do nothing or to do too much
+# sfdisk is real unless a scenario asks for a failure
 cat > "${STUBS}/sfdisk" <<STUB
 #!/usr/bin/env bash
-if [[ " \$* " == *" --append "* ]]; then
-    : > "${TEST_TMPDIR}/appended"
-    case "\${SFDISK_MODE:-real}" in
-        nothing) cat >/dev/null; exit 0 ;;
-        two)     printf 'size=12GiB\nsize=12GiB\n' | "${SFDISK}" -q --append --force --no-reread "\${!#}"; exit ;;
-    esac
-fi
+case "\${SFDISK_MODE:-real} \$*" in
+    "unreadable "*--dump*) exit 1 ;;
+    "nothing "*--append*)  cat >/dev/null; exit 0 ;;
+    "two "*--append*)      printf 'size=12GiB\nsize=12GiB\n' | "${SFDISK}" -q --append --force --no-reread "\${!#}"; exit ;;
+esac
 exec "${SFDISK}" "\$@"
 STUB
 chmod +x "${STUBS}"/*
@@ -87,40 +76,42 @@ export PATH="${STUBS}:${PATH}"
 cleanup_target_disk() { :; }
 wait_for_block_device() { return 0; }
 sleep() { :; }
-# A stale signature left in the freed space; must not decide anything
-blkid() { [[ -n "${STALE_SIGNATURE:-}" ]] && echo "${STALE_SIGNATURE}"; return 0; }
-# The two queries the installer makes, answered from the image. LVM_HOLDER adds
-# a volume that udev activates on somebody else's partition after partprobe.
+disk_get_partition_used_mib() { echo 1000; }
+# The kernel's view. udev re-reads the table on its own, and for a moment some
+# partitions are missing: the first list here lacks the last one.
 lsblk() {
-    local disk="${!#}" img="${TARGET_DISK}"
+    local table
+    table="$("${SFDISK}" --dump "${TARGET_DISK}")"
     if [[ "$*" == *SIZE* ]]; then
-        "${SFDISK}" --dump "${img}" | awk -v p="${disk}" \
-            '$1 == p { sub(/.*size= */, ""); sub(/,.*/, ""); print $0 * 512 }'
+        awk -v p="${!#}" '$1 == p { sub(/.*size= */, ""); sub(/,.*/, ""); print $0 * 512 }' <<< "${table}"
         return 0
     fi
-    # -p gives full paths, plain NAME does not
-    local strip="${img%/*}/"
-    [[ "$1" == *p* || "$*" == *PATH* ]] && strip=""
-    "${SFDISK}" --dump "${img}" | awk -v i="${img}" -v s="${strip}" \
-        'index($1, i) == 1 { n = $1; if (s != "") sub(s, "", n); print n, "part" }'
-    if [[ -n "${LVM_HOLDER:-}" && -e "${TEST_TMPDIR}/appended" ]]; then
-        echo "/dev/mapper/someone-else lvm"
+    table="$(awk -v i="${TARGET_DISK}" 'index($1, i) == 1 { print $1, "part" }' <<< "${table}")"
+    if [[ -e "${TEST_TMPDIR}/kernel-ready" ]]; then
+        printf '%s\n' "${table}"
+    else
+        : > "${TEST_TMPDIR}/kernel-ready"
+        sed '$d' <<< "${table}"
     fi
 }
 
-# _disk <hole|dense|tight> — 60 GiB image. "hole": partitions 1, 2, 4 and free
-# space where 3 used to be; "dense": 1, 2 and free space after them; "tight":
-# like "hole", but the only free space is 1 GiB.
+# _disk <layout> — a 60 GiB image:
+#   hole    partitions 1, 2, 4, free space where 3 used to be
+#   tight   the same, but the free space is only 1 GiB
+#   dense   partitions 1, 2, free space after them
+#   full    partitions 1, 3, no free space (3 is to be shrunk)
 _disk() {
     TARGET_DISK="${TEST_TMPDIR}/dysk"
-    rm -f "${TARGET_DISK}" "${TEST_TMPDIR}/appended"; truncate -s 60G "${TARGET_DISK}"
-    local layout='label: gpt\nstart=1MiB, size=512MiB, name=ESP\nsize=20GiB, name=windows\n'
+    rm -f "${TARGET_DISK}" "${TEST_TMPDIR}/kernel-ready"; truncate -s 60G "${TARGET_DISK}"
+    local layout='label: gpt\nstart=1MiB, size=512MiB, name=ESP\n' gone=""
     case "$1" in
-        hole)  layout+='size=15GiB, name=deleted\nsize=10GiB, name=someone-else\n' ;;
-        tight) layout+='size=1GiB, name=deleted\nname=someone-else\n' ;;
+        hole)  layout+='size=20GiB\nsize=15GiB, name=deleted\nsize=10GiB, name=someone-else\n'; gone=3 ;;
+        tight) layout+='size=20GiB\nsize=1GiB, name=deleted\nname=someone-else\n'; gone=3 ;;
+        dense) layout+='size=20GiB\n' ;;
+        full)  layout+='size=100MiB, name=deleted\nname=someone-else\n'; gone=2 ;;
     esac
     printf '%b' "${layout}" | "${SFDISK}" -q "${TARGET_DISK}"
-    if [[ "$1" != dense ]]; then "${SFDISK}" -q --delete "${TARGET_DISK}" 3; fi
+    if [[ -n "${gone}" ]]; then "${SFDISK}" -q --delete "${TARGET_DISK}" "${gone}"; fi
 }
 
 # _run <layout> — real plan and real execution in a subshell. Prints what was
@@ -132,11 +123,20 @@ _run() {
         unset ROOT_PARTITION SWAP_PARTITION BOOT_PARTITION SHRINK_PARTITION
         PARTITION_SCHEME=dual-boot ESP_PARTITION="${TARGET_DISK}1" ESP_REUSE=yes
         FILESYSTEM="${FS:-ext4}" SWAP_TYPE=none DISK_ACTIONS=() DISK_STDIN=() DRY_RUN=0
+        if [[ "$1" == full ]]; then
+            SHRINK_PARTITION="${TARGET_DISK}3" SHRINK_PARTITION_FSTYPE=ext4 SHRINK_NEW_SIZE_MIB=30000
+        fi
         disk_execute_plan > "${TEST_TMPDIR}/out" 2>&1
         echo "ROOT=${ROOT_PARTITION:-}" >> "${DONE}"
     ) || echo "ABORTED" >> "${DONE}"
-    sed "s|${TEST_TMPDIR}/||g" "${DONE}" | grep -E '^(mkfs|ROOT=|ABORTED)' \
-        | awk '/^ROOT=|^ABORTED/ { print; next } { print $1, $NF }' | paste -sd'|' -
+    sed "s|${TEST_TMPDIR}/||g" "${DONE}" | awk '
+        /^mkfs/                 { print $1, $NF }
+        /^ROOT=/ || /^ABORTED/  { print }' | paste -sd'|' -
+}
+# _refused <text> — did the last run say why, and is the table as it was?
+_refused() {
+    if grep -qF "$1" "${TEST_TMPDIR}/out"; then echo -n "said why"; else tail -3 "${TEST_TMPDIR}/out"; fi
+    echo ", partitions: $("${SFDISK}" --dump "${TEST_TMPDIR}/dysk" | grep -c "^${TEST_TMPDIR}/dysk")"
 }
 
 # ---------------------------------------------------------------------------
@@ -149,19 +149,28 @@ assert_eq "partitions 1,2,4: only the new partition 3 is formatted" \
     "mkfs.ext4 dysk3|ROOT=dysk3" "$(_run hole)"
 assert_eq "same with btrfs" \
     "mkfs.btrfs dysk3|ROOT=dysk3" "$(FS=btrfs _run hole)"
-assert_eq "a volume activated by partprobe is not mistaken for a partition" \
-    "mkfs.ext4 dysk3|ROOT=dysk3" "$(LVM_HOLDER=1 _run hole)"
 assert_eq "partitions 1,2: the new partition is 3" \
     "mkfs.ext4 dysk3|ROOT=dysk3" "$(_run dense)"
+assert_eq "partition 3 shrunk first: the new partition is 2" \
+    "mkfs.ext4 dysk2|ROOT=dysk2" "$(_run full)"
+assert_eq "and 3 has the requested size" "$(( 30000 * 2048 ))" \
+    "$("${SFDISK}" --dump "${TEST_TMPDIR}/dysk" | sed -n 's|.*/dysk3 :.*size= *\([0-9]*\).*|\1|p')"
 
 # ---------------------------------------------------------------------------
 echo "=== Dual-boot: refuse before formatting when the result is unclear ==="
 
+# The kernel stub first hides partition 4 and then shows it. Taken from the
+# kernel instead of the disk, that would look like the newly created one.
 assert_eq "sfdisk created nothing: abort, nothing formatted" "ABORTED" "$(SFDISK_MODE=nothing _run hole)"
-assert_contains "the message says why" "refusing to format" "$(cat "${TEST_TMPDIR}/out")"
+assert_eq "... with a reason" "said why, partitions: 3" "$(_refused "found 0")"
 assert_eq "two new partitions: abort, nothing formatted" "ABORTED" "$(SFDISK_MODE=two _run dense)"
+assert_eq "... with a reason" "said why, partitions: 4" "$(_refused "found 2")"
 assert_eq "free space below the minimum: abort, nothing formatted" "ABORTED" "$(_run tight)"
-assert_eq "unknown filesystem: abort, nothing formatted" "ABORTED" "$(FS=reiserfs _run hole)"
+assert_eq "... with a reason" "said why, partitions: 4" "$(_refused "refusing to format it")"
+assert_eq "unreadable table: abort before changing it" "ABORTED" "$(SFDISK_MODE=unreadable _run hole)"
+assert_eq "... with a reason" "said why, partitions: 3" "$(_refused "refusing to change it")"
+assert_eq "unknown filesystem: abort before changing the table" "ABORTED" "$(FS=reiserfs _run hole)"
+assert_eq "... with a reason" "said why, partitions: 3" "$(_refused "Unsupported FILESYSTEM")"
 
 # ---------------------------------------------------------------------------
 echo "=== Dual-boot: the plan never names a guessed partition ==="
@@ -178,7 +187,7 @@ _plan() {
 assert_eq "only sfdisk is planned, the partition is still unknown" "actions=1 root=[]" "$(_plan)"
 
 # ---------------------------------------------------------------------------
-echo "=== Wizard: an earlier choice does not survive 'new partition' ==="
+echo "=== Wizard: an earlier choice does not survive a second pass ==="
 
 # Answers are read in order from the arguments. The first pass picks an existing
 # partition with an OS on it and does NOT confirm with ERASE; the second pass
@@ -198,16 +207,63 @@ _wizard() {
         disk_get_free_space_mib() { echo 999999; }
         AVAILABLE_DISKS=("dysk|60G|test|sata") ESP_PARTITIONS=(/dev/dysk1)
         WINDOWS_DETECTED=1 WINDOWS_ESP=/dev/dysk1
-        SHRINK_PARTITION=/dev/inny7 SHRINK_PARTITION_FSTYPE=ntfs SHRINK_NEW_SIZE_MIB=100
+        # Left over from an earlier pass over another disk
+        SWAP_PARTITION=/dev/other9
+        SHRINK_PARTITION=/dev/other7 SHRINK_PARTITION_FSTYPE=ntfs SHRINK_NEW_SIZE_MIB=100
         screen_disk_select >/dev/null 2>&1 || true
-        screen_disk_select >/dev/null 2>&1 || true
-        echo "root=[${ROOT_PARTITION:-}] shrink=[${SHRINK_PARTITION:-}]"
+        rc=0; screen_disk_select >/dev/null 2>&1 || rc=$?
+        left=""
+        for var in ROOT_PARTITION SWAP_PARTITION SHRINK_PARTITION SHRINK_PARTITION_FSTYPE \
+                   SHRINK_NEW_SIZE_MIB; do
+            left+="${!var:+ ${var}=${!var}}"
+        done
+        echo "rc=${rc}${left}"
     )
 }
-assert_eq "ERASE refused, then 'new': nothing left to format or shrink" "root=[] shrink=[]" \
-    "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 nie /dev/dysk dual-boot new)"
-assert_eq "an existing partition confirmed with ERASE is kept" "root=[/dev/dysk2] shrink=[]" \
-    "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 nie /dev/dysk dual-boot existing /dev/dysk2 ERASE)"
+assert_eq "ERASE refused, then 'new': nothing left over" "rc=0" \
+    "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 no /dev/dysk dual-boot new)"
+assert_eq "an existing partition confirmed with ERASE is kept" "rc=0 ROOT_PARTITION=/dev/dysk2" \
+    "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 no /dev/dysk dual-boot existing /dev/dysk2 ERASE)"
+assert_eq "dual-boot, then the whole disk: nothing left over" "rc=0" \
+    "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 ERASE /dev/dysk auto ERASE)"
+assert_eq "--resume: what was read from the installed system stays" "rc=0 SWAP_PARTITION=/dev/other9" \
+    "$(RESUME_FOUND_PARTITION=/dev/found2 _wizard /dev/dysk dual-boot new /dev/dysk dual-boot new)"
+
+# ---------------------------------------------------------------------------
+echo "=== Disks phase: which partition is mounted, which is formatted ==="
+
+# --resume through the wizard onto a disk that already holds the system: nothing
+# may be formatted, and the wizard has left ROOT_PARTITION unset.
+_resume_disks() {
+    (
+        MODE=resume RESUME_FOUND_PARTITION=/dev/found2
+        unset ROOT_PARTITION
+        _resume_target_has_system() { return 0; }
+        disk_execute_plan() { echo "FORMAT"; }
+        mount_filesystems() { echo "mount ${ROOT_PARTITION}"; }
+        maybe_exec() { :; }; checkpoint_migrate_to_target() { :; }; checkpoint_set() { :; }
+        _save_config_to_target() { :; }; log_relocate_to_target() { :; }
+        _execute_phase disks "Disks" 2>/dev/null | grep -E '^(FORMAT|mount)'
+    )
+}
+assert_eq "--resume mounts the partition the system was found on" "mount /dev/found2" "$(_resume_disks)"
+
+# Fresh install next to another Linux on ext4: nothing may guess the root
+# partition before the disks phase, because the plan formats what it names.
+_root_at_disks_phase() {
+    (
+        [[ "$1" == done ]] && checkpoint_reached() { [[ "$1" == disks ]]; }
+        [[ "$1" == fresh ]] && checkpoint_reached() { return 1; }
+        unset ROOT_PARTITION; TARGET_DISK=/dev/dysk ESP_PARTITION=/dev/dysk1 FILESYSTEM=ext4
+        lsblk() { printf '%s\n' "/dev/dysk1 vfat" "/dev/dysk2 ext4"; }
+        _detect_and_handle_resume() { :; }; _show_phase_status() { :; }; checkpoint_set() { :; }
+        _execute_phase() { :; }; maybe_exec() { :; }; dialog_msgbox() { :; }
+        screen_progress >/dev/null 2>&1 || true
+        echo "[${ROOT_PARTITION:-}]"
+    )
+}
+assert_eq "fresh install: the other Linux is not taken as root" "[]" "$(_root_at_disks_phase fresh)"
+assert_eq "disks phase already done: root is recovered" "[/dev/dysk2]" "$(_root_at_disks_phase done)"
 
 echo ""
 echo "=== Results ==="
