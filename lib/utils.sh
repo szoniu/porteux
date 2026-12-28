@@ -224,9 +224,17 @@ has_network() {
 }
 
 # checkpoint_set — Mark a phase as completed
+#
+# What the checkpoint stands for goes to the disk first. After a power cut the
+# checkpoint could be there while files of its phase were still empty, and --resume
+# would skip that phase. The ESP is a filesystem of its own.
 checkpoint_set() {
     local name="$1"
     mkdir -p "${CHECKPOINT_DIR}"
+    if [[ "${DRY_RUN:-0}" != "1" ]]; then
+        sync -f "${CHECKPOINT_DIR}" 2>/dev/null || sync
+        if [[ -d "${MOUNTPOINT}/boot/efi" ]]; then sync -f "${MOUNTPOINT}/boot/efi" 2>/dev/null || true; fi
+    fi
     touch "${CHECKPOINT_DIR}/${name}"
     einfo "Checkpoint set: ${name}"
 }
@@ -275,228 +283,17 @@ checkpoint_migrate_to_target() {
     export CHECKPOINT_DIR
 }
 
-# --- Resume from disk ---
-
-# RESUME_FOUND_PARTITION — partition where resume data was found
-RESUME_FOUND_PARTITION=""
-# RESUME_FOUND_FSTYPE — filesystem type of that partition
-RESUME_FOUND_FSTYPE=""
-# RESUME_HAS_CONFIG — whether config file was found alongside checkpoints
-RESUME_HAS_CONFIG=0
-
-# _scan_partition_for_resume — Check a single partition for resume data
-# Usage: _scan_partition_for_resume /dev/sdX2 ext4
-# Sets: _SCAN_HAS_CHECKPOINTS, _SCAN_HAS_CONFIG, _SCAN_MOUNTPOINT
-_scan_partition_for_resume() {
-    local part="$1"
-    local fstype="$2"
-    _SCAN_HAS_CHECKPOINTS=0
-    _SCAN_HAS_CONFIG=0
-    _SCAN_MOUNTPOINT=""
-
-    # For testing: use fake directory instead of real mount
-    if [[ -n "${_RESUME_TEST_DIR:-}" ]]; then
-        local fake_mp="${_RESUME_TEST_DIR}/mnt/${part##*/}"
-        if [[ -d "${fake_mp}${CHECKPOINT_DIR_SUFFIX}" ]] && ls "${fake_mp}${CHECKPOINT_DIR_SUFFIX}/"* &>/dev/null 2>&1; then
-            _SCAN_HAS_CHECKPOINTS=1
-            _SCAN_MOUNTPOINT="${fake_mp}"
-        fi
-        if [[ -f "${fake_mp}/tmp/porteux-installer.conf" ]]; then
-            _SCAN_HAS_CONFIG=1
-        fi
-        return 0
-    fi
-
-    # Skip if already mounted somewhere
-    if findmnt -rn -S "${part}" &>/dev/null; then
-        local existing_mp
-        existing_mp=$(findmnt -rn -o TARGET -S "${part}" | head -1) || true
-        if [[ -n "${existing_mp}" ]]; then
-            # Check in-place without mounting
-            if [[ -d "${existing_mp}${CHECKPOINT_DIR_SUFFIX}" ]] && ls "${existing_mp}${CHECKPOINT_DIR_SUFFIX}/"* &>/dev/null 2>&1; then
-                _SCAN_HAS_CHECKPOINTS=1
-                _SCAN_MOUNTPOINT="${existing_mp}"
-            fi
-            if [[ -f "${existing_mp}/tmp/porteux-installer.conf" ]]; then
-                _SCAN_HAS_CONFIG=1
-            fi
-            return 0
-        fi
-    fi
-
-    local mp
-    mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume-scan.XXXXXX")
-
-    local mounted=0
-    if mount -o ro "${part}" "${mp}" 2>/dev/null; then
-        mounted=1
-    elif [[ "${fstype}" == "btrfs" ]]; then
-        # Btrfs: try mounting default subvolume @
-        if mount -o ro,subvol=@ "${part}" "${mp}" 2>/dev/null; then
-            mounted=1
-        fi
-    fi
-
-    if [[ ${mounted} -eq 1 ]]; then
-        if [[ -d "${mp}${CHECKPOINT_DIR_SUFFIX}" ]] && ls "${mp}${CHECKPOINT_DIR_SUFFIX}/"* &>/dev/null 2>&1; then
-            _SCAN_HAS_CHECKPOINTS=1
-            _SCAN_MOUNTPOINT="${mp}"
-        fi
-        if [[ -f "${mp}/tmp/porteux-installer.conf" \
-              || -f "${mp}${CHECKPOINT_DIR_SUFFIX}/installer.conf" ]]; then
-            _SCAN_HAS_CONFIG=1
-        fi
-        umount "${mp}" 2>/dev/null || true
-    fi
-
-    rmdir "${mp}" 2>/dev/null || true
-    return 0
-}
-
-# _recover_resume_data — Copy checkpoints and config from partition
-# Usage: _recover_resume_data /dev/sdX2 ext4
-_recover_resume_data() {
-    local part="$1"
-    local fstype="$2"
-
-    # For testing: use fake directory instead of real mount
-    if [[ -n "${_RESUME_TEST_DIR:-}" ]]; then
-        local fake_mp="${_RESUME_TEST_DIR}/mnt/${part##*/}"
-        mkdir -p "${CHECKPOINT_DIR}"
-        cp -a "${fake_mp}${CHECKPOINT_DIR_SUFFIX}/"* "${CHECKPOINT_DIR}/" 2>/dev/null || true
-        if [[ -f "${fake_mp}/tmp/porteux-installer.conf" ]]; then
-            (umask 077; cp "${fake_mp}/tmp/porteux-installer.conf" "${CONFIG_FILE}")
-        fi
-        return 0
-    fi
-
-    local mp
-    mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume-recover.XXXXXX")
-    local mounted=0
-
-    if findmnt -rn -S "${part}" &>/dev/null; then
-        local existing_mp
-        existing_mp=$(findmnt -rn -o TARGET -S "${part}" | head -1) || true
-        if [[ -n "${existing_mp}" ]]; then
-            mp="${existing_mp}"
-            mounted=2  # already mounted, don't unmount
-        fi
-    fi
-
-    if [[ ${mounted} -eq 0 ]]; then
-        if mount -o ro "${part}" "${mp}" 2>/dev/null; then
-            mounted=1
-        elif [[ "${fstype}" == "btrfs" ]]; then
-            if mount -o ro,subvol=@ "${part}" "${mp}" 2>/dev/null; then
-                mounted=1
-            fi
-        fi
-    fi
-
-    if [[ ${mounted} -gt 0 ]]; then
-        mkdir -p "${CHECKPOINT_DIR}"
-        cp -a "${mp}${CHECKPOINT_DIR_SUFFIX}/"* "${CHECKPOINT_DIR}/" 2>/dev/null || true
-        einfo "Recovered checkpoints from ${part}"
-
-        local _disk_conf=""
-        if [[ -f "${mp}/tmp/porteux-installer.conf" ]]; then
-            _disk_conf="${mp}/tmp/porteux-installer.conf"
-        elif [[ -f "${mp}${CHECKPOINT_DIR_SUFFIX}/installer.conf" ]]; then
-            _disk_conf="${mp}${CHECKPOINT_DIR_SUFFIX}/installer.conf"   # legacy location
-        fi
-        if [[ -n "${_disk_conf}" ]]; then
-            (umask 077; cp "${_disk_conf}" "${CONFIG_FILE}")
-            einfo "Recovered config from ${part} (${_disk_conf##*/})"
-        fi
-
-        [[ ${mounted} -eq 1 ]] && umount "${mp}" 2>/dev/null || true
-    fi
-
-    [[ ${mounted} -ne 2 ]] && rmdir "${mp}" 2>/dev/null || true
-    return 0
-}
-
-# try_resume_from_disk — Scan all partitions for resume data (checkpoints + config)
-# Returns: 0 = config + checkpoints found, 1 = only checkpoints, 2 = nothing found
-# Sets: RESUME_FOUND_PARTITION, RESUME_HAS_CONFIG
-try_resume_from_disk() {
-    RESUME_FOUND_PARTITION=""
-    RESUME_HAS_CONFIG=0
-
-    einfo "Scanning partitions for previous installation data..."
-
-    local found_part="" found_fstype="" found_config=0
-
-    if [[ -n "${_RESUME_TEST_DIR:-}" ]]; then
-        # Testing mode: read fake partition list
-        local part fstype
-        while IFS=' ' read -r part fstype; do
-            [[ -z "${part}" || -z "${fstype}" ]] && continue
-            case "${fstype}" in
-                ext4|ext3|xfs|btrfs) ;;
-                *) continue ;;
-            esac
-            _scan_partition_for_resume "${part}" "${fstype}"
-            if [[ ${_SCAN_HAS_CHECKPOINTS} -eq 1 ]]; then
-                found_part="${part}"
-                found_fstype="${fstype}"
-                found_config=${_SCAN_HAS_CONFIG}
-                break
-            fi
-        done < "${_RESUME_TEST_DIR}/partitions.list"
-    else
-        local part fstype
-        while IFS=' ' read -r part fstype; do
-            [[ -z "${part}" || -z "${fstype}" ]] && continue
-            case "${fstype}" in
-                ext4|ext3|xfs|btrfs) ;;
-                *) continue ;;
-            esac
-            _scan_partition_for_resume "${part}" "${fstype}"
-            if [[ ${_SCAN_HAS_CHECKPOINTS} -eq 1 ]]; then
-                found_part="${part}"
-                found_fstype="${fstype}"
-                found_config=${_SCAN_HAS_CONFIG}
-                break
-            fi
-        done < <(lsblk -lno PATH,FSTYPE 2>/dev/null || true)
-    fi
-
-    if [[ -z "${found_part}" ]]; then
-        ewarn "No previous installation data found on any partition"
-        return 2
-    fi
-
-    einfo "Found resume data on ${found_part} (${found_fstype})"
-    RESUME_FOUND_PARTITION="${found_part}"
-    RESUME_FOUND_FSTYPE="${found_fstype}"
-    export RESUME_FOUND_PARTITION RESUME_FOUND_FSTYPE
-
-    _recover_resume_data "${found_part}" "${found_fstype}"
-
-    if [[ ${found_config} -eq 1 ]]; then
-        RESUME_HAS_CONFIG=1
-        export RESUME_HAS_CONFIG
-        einfo "Resume: config + checkpoints recovered from ${found_part}"
-        return 0
-    else
-        RESUME_HAS_CONFIG=0
-        export RESUME_HAS_CONFIG
-        ewarn "Resume: checkpoints recovered but no config found on ${found_part}"
-        return 1
-    fi
-}
-
 # --- Config inference from installed partition ---
 
 # _partition_to_disk — Strip partition suffix to get disk device
 # /dev/sda2 -> /dev/sda, /dev/nvme0n1p3 -> /dev/nvme0n1, /dev/mmcblk0p1 -> /dev/mmcblk0
+# By name only: the device may not exist (a config written on another boot).
 _partition_to_disk() {
     local part="$1"
-    if [[ "${part}" =~ ^(/dev/nvme[0-9]+n[0-9]+)p[0-9]+$ ]]; then
+    if [[ "${part}" =~ ^(/dev/[a-z]+[0-9]([a-z0-9]*[0-9])?)p[0-9]+$ ]]; then
         echo "${BASH_REMATCH[1]}"
-    elif [[ "${part}" =~ ^(/dev/mmcblk[0-9]+)p[0-9]+$ ]]; then
-        echo "${BASH_REMATCH[1]}"
+    elif [[ "${part}" =~ ^/dev/(mmcblk|loop|nbd|pmem|md)[0-9]+$ ]]; then
+        echo "${part}"
     elif [[ "${part}" =~ ^(/dev/[a-z]+)[0-9]+$ ]]; then
         echo "${BASH_REMATCH[1]}"
     else
@@ -504,14 +301,33 @@ _partition_to_disk() {
     fi
 }
 
-# _resolve_uuid — Resolve UUID to device path (test-aware)
+# _partition_path — Device path of partition number $2 on disk $1
+_partition_path() {
+    if [[ "$1" =~ [0-9]$ ]]; then echo "$1p$2"; else echo "$1$2"; fi
+}
+
+# whole_disk_of — The disk an existing device is on, through LUKS and LVM too
+whole_disk_of() {
+    local disk
+    disk=$(lsblk -nsrpo NAME,TYPE "$1" 2>/dev/null | awk '$2 == "disk" { print $1; exit }') || true
+    if [[ -n "${disk}" ]]; then echo "${disk}"; else _partition_to_disk "$1"; fi
+}
+
+# is_on_partition — is device $1 the partition $2, or built on it (LVM, LUKS)?
+is_on_partition() {
+    [[ -n "$1" && -n "$2" ]] || return 1
+    same_device "$1" "$2" || \
+        lsblk -nsrpo NAME "$1" 2>/dev/null | grep -xF -- "$2" >/dev/null
+}
+
+# same_device — do two paths name the same device?
+same_device() {
+    [[ -n "$1" && -n "$2" && "$(readlink -f "$1" 2>/dev/null)" == "$(readlink -f "$2" 2>/dev/null)" ]]
+}
+
+# _resolve_uuid — Resolve UUID to device path
 _resolve_uuid() {
-    local uuid="$1"
-    if [[ -n "${_INFER_UUID_MAP:-}" && -f "${_INFER_UUID_MAP}" ]]; then
-        sed -n "s/^${uuid} //p" "${_INFER_UUID_MAP}" || true
-    else
-        blkid -U "${uuid}" 2>/dev/null || true
-    fi
+    blkid -U "$1" 2>/dev/null || true
 }
 
 # _infer_from_fstab — Parse /etc/fstab for partition and filesystem info
@@ -755,40 +571,10 @@ _infer_secureboot_from_installed() {
     fi
 }
 
-# infer_config_from_partition — Read config from an installed system's files
-# Usage: infer_config_from_partition /dev/sdX2 ext4
-# Returns: 0 = sufficient config inferred, 1 = insufficient
-infer_config_from_partition() {
-    local part="$1"
-    local fstype="$2"
-    local mp="" need_unmount=0
-
-    # Set direct values from arguments
-    ROOT_PARTITION="${part}"
-    FILESYSTEM="${fstype}"
-    TARGET_DISK=$(_partition_to_disk "${part}")
-    export ROOT_PARTITION FILESYSTEM TARGET_DISK
-
-    if [[ -n "${_RESUME_TEST_DIR:-}" ]]; then
-        mp="${_RESUME_TEST_DIR}/mnt/${part##*/}"
-    else
-        # Try to find/mount the partition
-        if findmnt -rn -S "${part}" &>/dev/null; then
-            mp=$(findmnt -rn -o TARGET -S "${part}" | head -1) || true
-        fi
-        if [[ -z "${mp}" ]]; then
-            mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-infer.XXXXXX")
-            if mount -o ro "${part}" "${mp}" 2>/dev/null; then
-                need_unmount=1
-            elif [[ "${fstype}" == "btrfs" ]]; then
-                if mount -o ro,subvol=@ "${part}" "${mp}" 2>/dev/null; then
-                    need_unmount=1
-                fi
-            fi
-        fi
-    fi
-
-    # Run all inference helpers (each is defensive — missing file = skip)
+# _infer_all — Run every reader against one root directory
+_infer_all() {
+    local mp="$1"
+    # Each one is defensive: a missing file means "nothing learned"
     _infer_from_fstab "${mp}"
     _infer_from_xbps_conf "${mp}"
     _infer_from_rc_conf "${mp}"
@@ -800,15 +586,24 @@ infer_config_from_partition() {
     _infer_swap_type "${mp}"
     _infer_surface_from_installed "${mp}"
     _infer_secureboot_from_installed "${mp}"
-    _infer_partition_scheme
+    return 0
+}
 
-    # Cleanup
-    if [[ ${need_unmount} -eq 1 ]]; then
-        umount "${mp}" 2>/dev/null || true
-        rmdir "${mp}" 2>/dev/null || true
-    elif [[ -z "${_RESUME_TEST_DIR:-}" && -d "${mp}" ]]; then
-        rmdir "${mp}" 2>/dev/null || true
-    fi
+# infer_config_from_partition — Read config from an installed system's files
+# Usage: infer_config_from_partition /dev/sdX2 ext4
+# Returns: 0 = sufficient config inferred, 1 = insufficient
+infer_config_from_partition() {
+    local part="$1"
+    local fstype="$2"
+
+    # Set direct values from arguments
+    ROOT_PARTITION="${part}"
+    FILESYSTEM="${fstype}"
+    TARGET_DISK=$(whole_disk_of "${part}")
+    export ROOT_PARTITION FILESYSTEM TARGET_DISK
+
+    with_installed_root "${part}" "${fstype}" _infer_all || true
+    _infer_partition_scheme
 
     if _infer_sufficient_config; then
         einfo "Config inference: sufficient configuration inferred from ${part}"
@@ -846,54 +641,4 @@ generate_password_hash() {
     openssl passwd -6 -stdin <<< "${password}" 2>/dev/null || \
     mkpasswd -m sha-512 --stdin <<< "${password}" 2>/dev/null || \
     { eerror "Cannot generate password hash: neither openssl nor mkpasswd available"; return 1; }
-}
-
-# _resume_found_on_target — is the partition the earlier run was found on part of
-# the disk selected now? In the wizard the user may have picked another one.
-_resume_found_on_target() {
-    [[ "${RESUME_FOUND_PARTITION:-}" =~ ^"${TARGET_DISK:-}"p?[0-9]+$ ]]
-}
-
-# _resume_target_has_system — True if the planned root partition already holds
-# an installed PorteuX system. A missing 'disks' checkpoint does NOT mean the
-# disk is empty: checkpoint-migration glitches, checkpoint_validate pruning or
-# an aborted re-run can drop it while a fully installed system still sits
-# there. Reformatting on that basis destroys hours of work — this probes
-# READ-ONLY (side-effect free) so the disks phase can refuse the destructive
-# plan and mount what is already present instead.
-#
-# Ported from the Gentoo installer, where a blind reformat nearly wiped a built
-# system twice on a GPD Pocket 4 recovery, and from void (c3f2020).
-#
-# btrfs installs live under subvol=@, so that mount is tried first: a
-# top-level mount succeeds but shows only the subvolumes as directories, so
-# every marker below would miss and the probe would wrongly report "empty".
-_resume_target_has_system() {
-    [[ "${DRY_RUN:-0}" == "1" ]] && return 1
-
-    local root="${ROOT_PARTITION:-}"
-    if [[ ! -b "${root}" ]] && _resume_found_on_target; then root="${RESUME_FOUND_PARTITION}"; fi
-    [[ -b "${root}" ]] || return 1
-
-    local probe found=1 opt
-    probe=$(mktemp -d) || return 1
-
-    for opt in "ro,subvol=@" "ro"; do
-        if mount -o "${opt}" "${root}" "${probe}" 2>/dev/null; then
-            # PorteuX does not extract a rootfs — it boots from .xzm modules,
-            # so the marker is the module tree the installer lays down, not
-            # /etc. A changes/ directory (persistence) counts too: losing that
-            # is losing the user's whole writable layer.
-            if [[ -d "${probe}/porteux/modules" ]] || \
-               [[ -d "${probe}/porteux/changes" ]] || \
-               [[ -d "${probe}/porteux/boot" ]]; then
-                found=0
-            fi
-            umount "${probe}" 2>/dev/null || umount -l "${probe}" 2>/dev/null || true
-            [[ ${found} -eq 0 ]] && break
-        fi
-    done
-
-    rmdir "${probe}" 2>/dev/null || true
-    return ${found}
 }

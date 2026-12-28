@@ -181,7 +181,7 @@ _derive_rc() {
     (
         TARGET_DISK=/dev/nieistnieje ROOT_PARTITION="" ESP_PARTITION="" FILESYSTEM=btrfs
         lsblk() { :; }
-        rc=0; _resume_derive_partitions >/dev/null 2>&1 || rc=$?
+        rc=0; _derive_esp_partition >/dev/null 2>&1 || rc=$?
         echo "${rc}"
     )
 }

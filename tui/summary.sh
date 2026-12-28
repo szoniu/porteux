@@ -3,6 +3,10 @@
 source "${LIB_DIR}/protection.sh"
 
 screen_summary() {
+    # Going on with an installation found by --resume: show what is on the disk,
+    # not what the filesystem screen was told
+    if resuming_in_wizard; then resume_keep_layout; fi
+
     # Validate config first
     local validation_errors
     validation_errors=$(validate_config 2>&1) || true
@@ -81,14 +85,17 @@ screen_summary() {
     fi
 
     # Warnings
-    if [[ "${PARTITION_SCHEME:-auto}" == "auto" ]]; then
+    if resuming_in_wizard; then
+        summary+="The installation on ${ROOT_PARTITION} will be continued.\n"
+        summary+="No partition will be created or formatted.\n\n"
+    elif [[ "${PARTITION_SCHEME:-auto}" == "auto" ]]; then
         summary+="!!! WARNING: All data on ${TARGET_DISK:-?} will be DESTROYED !!!\n\n"
     fi
 
     dialog_msgbox "Installation Summary" "${summary}"
 
     # Confirmation
-    if [[ "${PARTITION_SCHEME:-auto}" == "auto" ]]; then
+    if [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] && ! resuming_in_wizard; then
         local confirm
         confirm=$(dialog_inputbox "Confirm" \
             "Type YES to confirm installation.\n\nAll data on ${TARGET_DISK:-?} will be permanently erased." \
