@@ -505,6 +505,8 @@ tail -f /tmp/porteux-installer.log
 
 ## Known patterns and pitfalls
 
+- **PorteuX 3.0 boots with GRUB, not syslinux**, and that GRUB reads only fat, ext2 and iso9660. The kernel, initrd and
+  `grub.cfg` are copied to the ESP, otherwise a btrfs or xfs root ends at `grub>` (tested in a VM, 28.12.2026).
 - **btrfs root has NO subvolumes, on purpose.** PorteuX's initrd (`find_data` in `finit`) mounts every partition without
   `subvol=` and looks for `/porteux/porteux.cfg` at its top level. Data inside `@` would install fine and never boot.
 - **Preset skip stops at `screen_user_config`** when anything in `ACCOUNT_VARS` (`lib/constants.sh`) is empty, then goes

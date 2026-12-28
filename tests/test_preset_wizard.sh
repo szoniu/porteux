@@ -27,9 +27,11 @@ source "${LIB_DIR}/utils.sh"
 source "${LIB_DIR}/dialog.sh"
 source "${LIB_DIR}/config.sh"
 source "${LIB_DIR}/disk.sh"
+source "${LIB_DIR}/bootloader.sh"
 source "${LIB_DIR}/preset.sh"
 source "${TUI_DIR}/preset_load.sh"
 source "${TUI_DIR}/preset_save.sh"
+source "${TUI_DIR}/progress.sh"
 
 PASS=0
 FAIL=0
@@ -151,6 +153,39 @@ _btrfs_mounts() {
 # Dane w @ zainstalowałyby się poprawnie i nigdy nie wystartowały.
 assert_eq "btrfs: root na samej górze, bez subwolumenów" \
     "mount /dev/fake2 T" "$(_btrfs_mounts 0 | head -1)"
+
+# PorteuX 3.0 startuje GRUB-em, który czyta tylko FAT, ext i ISO. Jądro zostawione
+# na btrfs albo xfs kończyło rozruch na znaku zachęty "grub>".
+_esp_files() {
+    (
+        MOUNTPOINT="${TEST_TMPDIR}/px"; rm -rf "${MOUNTPOINT}"
+        mkdir -p "${MOUNTPOINT}"/{EFI/BOOT,boot/efi,boot/porteux,"boot/$1"}
+        touch "${MOUNTPOINT}/EFI/BOOT/bootx64.efi" "${MOUNTPOINT}/boot/porteux/"{vmlinuz,initrd.zst} \
+            "${MOUNTPOINT}/boot/$1/porteux.cfg"
+        try() { shift; "$@"; }
+        _configure_efi_boot_entry() { :; }
+        _update_syslinux_config() { :; }
+        _bootloader_install_efi >/dev/null 2>&1
+        cd "${MOUNTPOINT}/boot/efi" && find . -type f | LC_ALL=C sort | paste -sd' ' -
+    )
+}
+assert_eq "PorteuX 3.x: jądro, initrd i konfiguracja GRUB-a na partycji EFI" \
+    "./EFI/BOOT/bootx64.efi ./boot/grub/porteux.cfg ./boot/porteux/initrd.zst ./boot/porteux/vmlinuz" \
+    "$(_esp_files grub)"
+assert_eq "PorteuX 2.x: syslinux jak dotąd" \
+    "./EFI/BOOT/bootx64.efi ./boot/syslinux/porteux.cfg" "$(_esp_files syslinux)"
+
+# Pusty dysk: nie ma czego odtworzyć i to nie jest błąd. Funkcja kończyła się
+# gołym testem, więc zwracała 1 i set -e zatrzymywał każdą świeżą instalację.
+_derive_rc() {
+    (
+        TARGET_DISK=/dev/nieistnieje ROOT_PARTITION="" ESP_PARTITION="" FILESYSTEM=btrfs
+        lsblk() { :; }
+        rc=0; _resume_derive_partitions >/dev/null 2>&1 || rc=$?
+        echo "${rc}"
+    )
+}
+assert_eq "świeża instalacja na pustym dysku nie kończy się przed startem" "0" "$(_derive_rc)"
 
 # ---------------------------------------------------------------------------
 echo "=== Dysk: czekanie na węzły zaraz po sfdisk ==="
