@@ -204,7 +204,9 @@ _wizard() {
         _get_partition_info_for_dialog() {
             part_items=(/dev/dysk2 "windows"); declare -gA DANGEROUS_PARTITIONS=([/dev/dysk2]=Windows)
         }
-        disk_get_free_space_mib() { echo 999999; }
+        disk_get_free_space_mib() { echo "${FREE:-999999}"; }
+        _shrink_wizard() { return 1; }
+        checkpoint_clear() { cleared=" checkpoints cleared"; }; cleared=""
         AVAILABLE_DISKS=("dysk|60G|test|sata") ESP_PARTITIONS=(/dev/dysk1)
         WINDOWS_DETECTED=1 WINDOWS_ESP=/dev/dysk1
         # Left over from an earlier pass over another disk
@@ -219,7 +221,7 @@ _wizard() {
                    SHRINK_NEW_SIZE_MIB; do
             left+="${!var:+ ${var}=${!var}}"
         done
-        echo "rc=${rc}${left}"
+        echo "rc=${rc}${left}${cleared}"
     )
 }
 assert_eq "ERASE refused, then 'new': nothing left over" "rc=0" \
@@ -229,15 +231,19 @@ assert_eq "an existing partition confirmed with ERASE is kept" "rc=0 ROOT_PARTIT
 assert_eq "dual-boot, then the whole disk: nothing left over" "rc=0" \
     "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 ERASE /dev/dysk auto ERASE)"
 _new=(/dev/dysk dual-boot new /dev/dysk dual-boot new)
-_kept="rc=0 ROOT_PARTITION=/dev/found2 SWAP_PARTITION=/dev/other9"
+_kept="rc=0 ROOT_PARTITION=/dev/dysk5 SWAP_PARTITION=/dev/other9"
 assert_eq "--resume after the disks phase: goes on with that partition" "${_kept}" \
-    "$(RESUME_FOUND_PARTITION=/dev/found2 REACHED=disks _wizard "${_new[@]}")"
+    "$(RESUME_FOUND_PARTITION=/dev/dysk5 REACHED=disks _wizard "${_new[@]}")"
 assert_eq "--resume onto an installed system: goes on with that partition" "${_kept}" \
-    "$(RESUME_FOUND_PARTITION=/dev/found2 HAS_SYSTEM=1 _wizard "${_new[@]}")"
+    "$(RESUME_FOUND_PARTITION=/dev/dysk5 HAS_SYSTEM=1 _wizard "${_new[@]}")"
+assert_eq "... and does not ask to shrink anything" "${_kept}" \
+    "$(RESUME_FOUND_PARTITION=/dev/dysk5 REACHED=disks FREE=0 _wizard "${_new[@]}")"
+assert_eq "--resume, but another disk chosen: a new install" "rc=0 checkpoints cleared" \
+    "$(RESUME_FOUND_PARTITION=/dev/other2 REACHED=disks HAS_SYSTEM=1 _wizard "${_new[@]}")"
 # A run started from an installed Linux and stopped early leaves its checkpoints
 # in that system's /tmp. Finding them there does not make the partition ours.
 assert_eq "--resume, only early checkpoints: 'new' does not mean that partition" "rc=0" \
-    "$(RESUME_FOUND_PARTITION=/dev/found2 REACHED=preflight _wizard "${_new[@]}")"
+    "$(RESUME_FOUND_PARTITION=/dev/dysk5 REACHED=preflight _wizard "${_new[@]}")"
 
 # ---------------------------------------------------------------------------
 echo "=== Disks phase: the root partition is never a guess ==="
