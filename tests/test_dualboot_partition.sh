@@ -271,6 +271,21 @@ assert_eq "--resume, but another disk chosen: root is not on the old one" \
     "esp=/dev/dysk1 root=/dev/dysk2" "$(RESUME_FOUND_PARTITION=/dev/other3 _at_disks_phase disks resume)"
 assert_eq "... and never a guess when the disks phase is still ahead" \
     "esp=/dev/dysk1 root=" "$(RESUME_FOUND_PARTITION=/dev/other3 HAS_SYSTEM=1 _at_disks_phase none resume)"
+# The probe only needs some block device to exist; mounting it is a stub.
+_any_dev="$(find /dev -type b 2>/dev/null | head -1 || true)"
+_has_system() {
+    (
+        DRY_RUN=0 TARGET_DISK="$1" RESUME_FOUND_PARTITION="${_any_dev}"; unset ROOT_PARTITION
+        mount() { mkdir -p "${!#}/porteux/modules"; }; umount() { rm -rf "${!#}/porteux"; }
+        if _resume_target_has_system; then echo yes; else echo no; fi
+    )
+}
+if [[ "${_any_dev}" =~ ^(.*[^0-9p])p?[0-9]+$ ]]; then
+    assert_eq "a system found on the selected disk is not formatted" "yes" "$(_has_system "${BASH_REMATCH[1]}")"
+    assert_eq "a system found on another disk does not stop the new install" "no" "$(_has_system /dev/other)"
+else
+    echo "  SKIP: no block device to probe"
+fi
 assert_eq "--resume, only early checkpoints: root stays unknown" \
     "esp=/dev/dysk1 root=" "$(RESUME_FOUND_PARTITION=/dev/dysk3 _at_disks_phase preflight resume)"
 

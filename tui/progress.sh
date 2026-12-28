@@ -199,7 +199,7 @@ _resume_derive_partitions() {
 
     # Root: where the earlier run was found, if it is on this disk and that run got
     # as far as formatting it.
-    if [[ -z "${ROOT_PARTITION:-}" && "${RESUME_FOUND_PARTITION:-}" =~ ^"${TARGET_DISK}"p?[0-9]+$ ]] && \
+    if [[ -z "${ROOT_PARTITION:-}" ]] && _resume_found_on_target && \
        { checkpoint_reached "disks" || { [[ "${MODE:-}" == "resume" ]] && _resume_target_has_system; }; }; then
         ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
     fi
