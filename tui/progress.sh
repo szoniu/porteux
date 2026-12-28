@@ -39,17 +39,7 @@ screen_progress() {
     # via their checkpoints — so re-mount the existing partitions here, or the
     # remaining phases (bootloader, system_config, users) would write to the live
     # filesystem instead of the disk. mount_filesystems only mounts; no format.
-    #
-    # Only when there is something to resume. On a fresh dual-boot install this
-    # guess would name the first partition with a matching filesystem — somebody
-    # else's Linux — and disk_plan_dualboot formats whatever ROOT_PARTITION names.
-    if [[ -n "${RESUME_FOUND_PARTITION:-}" ]]; then
-        : "${ROOT_PARTITION:=${RESUME_FOUND_PARTITION}}"
-        export ROOT_PARTITION
-    fi
-    if checkpoint_reached "disks" || [[ -n "${RESUME_FOUND_PARTITION:-}" ]]; then
-        _resume_derive_partitions
-    fi
+    _resume_derive_partitions
     if checkpoint_reached "disks" && [[ -b "${ROOT_PARTITION:-}" ]] \
        && ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
         einfo "Resume: remounting target (${ROOT_PARTITION}) at ${MOUNTPOINT}..."
@@ -207,9 +197,14 @@ _resume_derive_partitions() {
         [[ -n "${ESP_PARTITION:-}" ]] && export ESP_PARTITION && einfo "Resume: derived ESP_PARTITION=${ESP_PARTITION}"
     fi
 
-    # Root: first partition matching the chosen filesystem, excluding the ESP.
-    if [[ -z "${ROOT_PARTITION:-}" ]]; then
-        while read -r path fstype; do
+    # Root: where the earlier run was found, else the first partition matching the
+    # chosen filesystem, excluding the ESP. Only when that run got as far as
+    # formatting it: on a fresh dual-boot install the guess would name somebody
+    # else's Linux, and disk_plan_dualboot formats whatever ROOT_PARTITION names.
+    if [[ -z "${ROOT_PARTITION:-}" ]] && \
+       { checkpoint_reached "disks" || { [[ "${MODE:-}" == "resume" ]] && _resume_target_has_system; }; }; then
+        ROOT_PARTITION="${RESUME_FOUND_PARTITION:-}"
+        while [[ -z "${ROOT_PARTITION}" ]] && read -r path fstype; do
             [[ -n "${path}" && "${path}" != "${ESP_PARTITION:-}" && "${fstype}" == "${fs}" ]] || continue
             ROOT_PARTITION="${path}"; break
         done < <(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null)

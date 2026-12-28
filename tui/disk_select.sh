@@ -276,9 +276,11 @@ screen_disk_select() {
     # whatever has that number on the disk selected now. unset, not "":
     # config_save writes empty values too.
     unset ROOT_PARTITION SHRINK_PARTITION SHRINK_PARTITION_FSTYPE SHRINK_NEW_SIZE_MIB
-    if [[ -n "${RESUME_FOUND_PARTITION:-}" ]]; then
-        # --resume continues on the partition the earlier run was found on, with
-        # what was read from it
+    if [[ -n "${RESUME_FOUND_PARTITION:-}" ]] && \
+       { checkpoint_reached "disks" || _resume_target_has_system; }; then
+        # --resume continues on the partition the earlier run has formatted, with
+        # what was read from it. Checkpoints alone prove nothing: a run started
+        # from an installed Linux and stopped early leaves them in its /tmp.
         ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
         export ROOT_PARTITION
     else
