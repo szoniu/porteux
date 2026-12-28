@@ -269,6 +269,8 @@ assert_eq "--resume onto an installed system: root is where it was found" \
     "esp=/dev/dysk1 root=/dev/dysk3" "$(RESUME_FOUND_PARTITION=/dev/dysk3 HAS_SYSTEM=1 _at_disks_phase none resume)"
 assert_eq "--resume, but another disk chosen: root is not on the old one" \
     "esp=/dev/dysk1 root=/dev/dysk2" "$(RESUME_FOUND_PARTITION=/dev/other3 _at_disks_phase disks resume)"
+assert_eq "... and never a guess when the disks phase is still ahead" \
+    "esp=/dev/dysk1 root=" "$(RESUME_FOUND_PARTITION=/dev/other3 HAS_SYSTEM=1 _at_disks_phase none resume)"
 assert_eq "--resume, only early checkpoints: root stays unknown" \
     "esp=/dev/dysk1 root=" "$(RESUME_FOUND_PARTITION=/dev/dysk3 _at_disks_phase preflight resume)"
 
