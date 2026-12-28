@@ -323,6 +323,8 @@ Po przerwie w zasilaniu lub błędzie:
 
 Instalator zapamiętuje ukończone fazy i wznawia od ostatniej nieukończonej.
 
+`--resume` **nigdy nie partycjonuje ani nie formatuje**: montuje znalezioną instalację albo kończy komunikatem. Nazwy partycji przelicza od miejsca, w którym znalazł dane, więc inna kolejność dysków po restarcie nie szkodzi. Wybór innego dysku w kreatorze to nowa instalacja na nim, a przerwana zostaje nietknięta.
+
 ## Zdalna instalacja przez SSH
 
 Możesz uruchomić instalator zdalnie przez SSH — przydatne gdy maszyna docelowa nie ma monitora lub klawiatury.
