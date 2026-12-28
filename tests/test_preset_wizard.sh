@@ -180,6 +180,33 @@ assert_eq "między sfdisk a mkfs czeka na ESP i root" \
     "sfdisk czekaj:/dev/nieistnieje1 czekaj:/dev/nieistnieje2 mkfs-esp" \
     "$(cut -d' ' -f1-4 <<< "${_steps}")"
 
+# Dual-boot ze zmniejszaniem partycji pisze tablicę DWA razy: najpierw
+# zmniejsza cudzą partycję, potem dopisuje nową. Czekanie po pierwszym zapisie
+# szukało partycji, której jeszcze nie ma, i przerywało instalację w połowie.
+_shrink_run() {
+    (
+        TARGET_DISK=/dev/nieistnieje PARTITION_SCHEME=dual-boot DUALBOOT_CREATE_ROOT=0 _DUALBOOT_RESOLVE_ROOT=0
+        ESP_PARTITION=/dev/nieistnieje1 BOOT_PARTITION="" SWAP_PARTITION="" ROOT_PARTITION=/dev/nieistnieje4
+        DISK_ACTIONS=() DISK_STDIN=()
+        STEPS="${TEST_TMPDIR}/steps"; : > "${STEPS}"
+        try() { case "$*" in *sfdisk*) echo sfdisk ;; *) echo inne ;; esac >> "${STEPS}"; }
+        cleanup_target_disk() { :; }
+        _reread_partition_table() { :; }
+        wait_for_block_device() { echo "czekaj:$1" >> "${STEPS}"; }
+        sleep() { :; }
+        sfdisk() { :; }
+        disk_plan_add_stdin "Resize partition" ",100M" sfdisk -N 3 /dev/nieistnieje
+        disk_plan_add "Re-read partition table" true
+        disk_plan_add_stdin "Create root" "type=L" sfdisk --append /dev/nieistnieje
+        disk_plan_add "Format root" true
+        DRY_RUN=0
+        disk_execute_plan >/dev/null 2>&1
+        paste -sd' ' "${STEPS}" | cut -d' ' -f1-6
+    )
+}
+assert_eq "dual-boot ze zmniejszaniem: czekanie dopiero po ostatnim sfdisk" \
+    "sfdisk inne sfdisk czekaj:/dev/nieistnieje1 czekaj:/dev/nieistnieje4 inne" "$(_shrink_run)"
+
 _missing_node() {
     (
         wait_for_block_device() { return 1; }
