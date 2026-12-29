@@ -159,6 +159,25 @@ esac
 # /usr/local/bin. A boot label without `changes=` starts a session where none of
 # that exists. Upstream ships `changes=` on the `graphical` label only, so a boot
 # menu entry like `Copy To RAM` silently drops the overlay.
+# _data_on_fat32 — Is the installation that boot config $1 belongs to on FAT32?
+# The config lies on the data partition or on the ESP of the same disk. $2 — /porteux
+_data_on_fat32() {
+    local dev mnt type cdev="" cmnt="" disk
+    while read -r dev mnt type _; do
+        if [[ "$1" == "${mnt%/}"/* && ${#mnt} -gt ${#cmnt} ]]; then cdev="${dev}" cmnt="${mnt}"; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    [[ -n "${cdev}" ]] || return 1
+    disk="$(lsblk -no PKNAME "${cdev}" 2>/dev/null | head -n1 || true)"
+    while read -r dev mnt type _; do
+        [[ -d "${mnt%/}$2/base" ]] || continue
+        if [[ "${mnt}" != "${cmnt}" ]]; then
+            [[ -n "${disk}" && "$(lsblk -no PKNAME "${dev}" 2>/dev/null | head -n1 || true)" == "${disk}" ]] || continue
+        fi
+        if [[ "${type}" == "vfat" ]]; then return 0; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    return 1
+}
+
 fix_persistence() {
     [[ $(id -u) -eq 0 || "${ALLOW_NONROOT_FIX:-0}" == "1" ]] || { echo "ERR: --fix-persistence needs root (rewrites porteux.cfg)" >&2; exit 1; }
     local base="${PORTEUX_CHANGES_BASE:-/porteux}"
@@ -201,15 +220,12 @@ fix_persistence() {
     # unset means "leave whatever login= the labels already carry".
     local login_param=""
     [[ -n "${LOGIN_USER:-}" ]] && login_param="login=${LOGIN_USER}"
-    # A folder on FAT32 cannot hold the changes: the installer leaves EXIT: there
-    local d changes="changes=${base}"
-    for d in "${MNT_DIR:-/mnt}"/*; do
-        if [[ -d "${d}${base}/base" ]] && d="${d}" awk '$2 == ENVIRON["d"] && $3 == "vfat" { v = 1 } END { exit !v }' "${PROC_MOUNTS:-/proc/mounts}"; then
-            changes="changes=EXIT:${base}"
-        fi
-    done
+    local changes
     local rc=0
     for c in "${cfgs[@]}"; do
+        # A folder on FAT32 cannot hold the changes: the installer leaves EXIT: there
+        changes="changes=${base}"
+        if _data_on_fat32 "${c}" "${base}"; then changes="changes=EXIT:${base}"; fi
         # cp -f, never cp -a: the ESP copy lives on FAT32, where --preserve=all
         # fails with "Operation not permitted".
         if ! cp -f "${c}" "${c}.bak-$(date +%Y%m%d-%H%M%S)"; then

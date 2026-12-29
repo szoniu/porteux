@@ -142,6 +142,8 @@ screen_progress() {
         maybe_exec "after_${phase_name}"
 
         checkpoint_set "${phase_name}"
+        # Only now: `finalize` says that this system is finished. The config carries hashes.
+        if [[ "${phase_name}" == "finalize" ]]; then remove_config_copies "${MOUNTPOINT}"; fi
         # Not before the checkpoint: writing 2 GB to a slow disk takes minutes, and a
         # crash in between left neither the ISO nor a word that it was extracted
         if [[ "${phase_name}" == "iso_extract" ]]; then iso_cleanup; fi
@@ -273,14 +275,25 @@ _is_finished() {
     [[ -e "$1${CHECKPOINT_DIR_SUFFIX}/finalize" ]]
 }
 
-# _is_used_root — is there anything in the root directory $1 to install over?
+# _first_file — Is there anything in the root directory $1 to install over? Prints one file
 #
-# Any file. Empty directories are mount points somebody has made, and what is mounted on
-# them (the ESP, a /home to be kept) is on another filesystem. Snapshots are too, but
-# there a system can be: openSUSE has nothing else in the root of its btrfs.
-_is_used_root() {
-    [[ -n "$(find "$1" -xdev ! -type d ! -path "$1/lost+found/*" 2>/dev/null | head -1)" ]] ||
-        compgen -G "$1/.snapshots/*" >/dev/null
+# Any file, also in the subvolumes of a btrfs: Fedora keeps its system in `root`, openSUSE
+# in .snapshots. Empty directories are mount points somebody has made. Left out: what is
+# mounted below (the ESP, a /home to be kept), the subvolumes of our layout other than
+# the root (kept on purpose), and what other systems write to every disk they see.
+_first_file() {
+    local root="$1" name mnt
+    local -a skip=("${root}/lost+found" "${root}/System Volume Information" "${root}/\$RECYCLE.BIN" "${root}/.fseventsd" "${root}/.Spotlight-V100" "${root}/.Trashes")
+    local -a layout=() args=()
+    IFS=':' read -ra layout <<< "${BTRFS_SUBVOLUMES:-}"
+    for name in "${layout[@]}"; do
+        if [[ "${name}" == @?* ]]; then skip+=("${root}/${name}"); fi
+    done
+    while read -r _ mnt _; do
+        if [[ "${mnt}" == "${root}"/* ]]; then skip+=("${mnt}"); fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    for name in "${skip[@]}"; do args+=(-path "${name}" -prune -o); done
+    find "${root}" "${args[@]}" ! -type d -print 2>/dev/null | head -1 | sed "s|^${root}/||" || true
 }
 
 # _refuse_used_root — The manual scheme does not install over a system
@@ -291,12 +304,14 @@ _is_used_root() {
 # look before it is opened.
 _refuse_used_root() {
     [[ "${PARTITION_SCHEME:-auto}" == "manual" && -n "${ROOT_PARTITION:-}" && "${DRY_RUN:-0}" != "1" ]] || return 0
+    local file
     if [[ "${1:-}" == "mounted" ]]; then
-        _is_used_root "${MOUNTPOINT}" || return 0
+        file=$(_first_file "${MOUNTPOINT}")
     else
-        with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _is_used_root || return 0
+        file=$(with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _first_file) || file=""
     fi
-    die "${ROOT_PARTITION} holds a system or other files, and manual partitioning does not format it. Nothing was changed. To go on with an interrupted installation, run ./install.sh --resume. To install over it, format the partition first."
+    [[ -n "${file}" ]] || return 0
+    die "${ROOT_PARTITION} holds a system or other files (${file}), and manual partitioning does not format it. Nothing was changed. To go on with an interrupted installation, run ./install.sh --resume. To install over it, format the partition first."
 }
 
 # _finished_systems — What is on the target of this installation, one per line
@@ -321,6 +336,8 @@ _finished_systems() {
         rc=0
         case "${fstype}" in
             ""|swap) continue ;;
+            # One active volume says nothing about the others in the group
+            LVM2_member) rc=33 ;;
             crypto_LUKS|*_member)
                 # Open, it has a child in this list
                 if [[ "$(lsblk -nrpo NAME "${part}" 2>/dev/null | wc -l)" -gt 1 ]]; then continue; fi
@@ -331,7 +348,7 @@ _finished_systems() {
         # The neighbours of a dual boot are no surprise
         if [[ ${free_space} -eq 1 ]]; then continue; fi
         case "${rc} ${fstype}" in
-            33*) echo "${part}: ${fstype}, closed, a system in it cannot be seen" ;;
+            33*) echo "${part}: ${fstype}, a system in it cannot be seen" ;;
             "32 ext"[234]|"32 xfs"|"32 btrfs"|"32 f2fs") echo "${part}: cannot be mounted to look at it" ;;
         esac
     done <<< "${list}"
