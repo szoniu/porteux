@@ -280,6 +280,7 @@ ln -sf /dev/null "${T}/by-label"
 assert_eq "a link in the config is the device it leads to" "ok" \
     "$(_same_slot "${T}/by-label" /dev/null && echo ok || echo stop)"
 assert_eq "a UUID that is not this one does not excuse a wrong number" "stop" "$(_rebase _moved /dev/sdb1 ROOT_UUID=R1)"
+assert_eq "…and the right number does not excuse a wrong UUID" "stop" "$(_rebase _moved /dev/sdb2 ROOT_UUID=R9)"
 
 echo "=== Dual-boot: the ESP is on another disk ==="
 # Was: ESP on sda, root on sdb. Now a USB stick took sda and both have moved.
@@ -319,12 +320,36 @@ _abandon() {
 }
 assert_eq "another disk: the old root is unmounted, a new installation in the usual places" \
     "unmount mode=full found= checkpoints= config=plain.conf" "$(_abandon)"
-_keeps() { ( RESUME_FOUND_PARTITION="$1" ROOT_PARTITION="$2"; resuming_in_wizard && echo resumes || echo new ); }
+assert_eq "no lsblk on the live system: a reason, not 'nothing found'" "3 lsblk is" \
+    "$( ( command() { [[ "$*" == "-v lsblk" ]] && return 1; builtin command "$@"; }; rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?; echo "${rc} ${RESUME_PROBLEM:0:8}" ) )"
+_keeps() { ( RESUME_FOUND_PARTITION="$1" ROOT_PARTITION="$2" TARGET_DISK="${3:-/dev/sda}"; resuming_in_wizard && echo resumes || echo new ); }
 assert_eq "found partition kept" "resumes" "$(_keeps /dev/sda2 /dev/sda2)"
+assert_eq "the same root typed in for another disk" "new" "$(_keeps /dev/sda2 /dev/sda2 /dev/sdb)"
 assert_eq "another root chosen" "new" "$(_keeps /dev/sda2 "")"
 assert_eq "nothing was found" "new" "$(_keeps "" "")"
 _layout() { ( RESUME_FOUND_FSTYPE=xfs FILESYSTEM=btrfs; resume_keep_layout; echo "${FILESYSTEM}" ); }
 assert_eq "the filesystem on the disk decides, not the answer in the wizard" "xfs" "$(_layout)"
+
+assert_eq "two paths that lead nowhere are not one device" "no" "$(same_device /no/such/a /no/such/b && echo yes || echo no)"
+
+echo "=== Checkpoints that failed validation do not come back from the disk ==="
+_migrated() {
+    ( MOUNTPOINT="${T}/target"; rm -rf "${MOUNTPOINT}"; mkdir -p "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"; rm -rf "${CHECKPOINT_DIR}"; mkdir -p "${CHECKPOINT_DIR}"
+      touch "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"/{disks,users,desktop}; for c in "$@"; do touch "${CHECKPOINT_DIR}/${c}"; done
+      checkpoint_migrate_to_target >/dev/null 2>&1; echo "$(command ls "${CHECKPOINT_DIR}" | paste -sd' ' -) in ${CHECKPOINT_DIR#"${T}"}" )
+}
+assert_eq "only what was left after validation" "disks users in /target${CHECKPOINT_DIR_SUFFIX}" "$(_migrated disks users)"
+assert_eq "also when nothing was" " in /target${CHECKPOINT_DIR_SUFFIX}" "$(_migrated)"
+
+# _swap <swap partitions on the disk...> — "partition" chosen again in the wizard
+_swap() {
+    ( _reset; _disk sda "$@"; RESUME_FOUND_PARTITION=/dev/sda2 RESUME_FOUND_FSTYPE=ext3 SWAP_TYPE=partition SWAP_PARTITION=""; unset BTRFS_SUBVOLUMES
+      lsblk() { case "$*" in "-lnpo PATH,FSTYPE "*) awk '{ print $1, $3 }' "${TAB}" ;; -nsrpo*) echo "/dev/sda disk" ;; esac; }
+      resume_keep_layout >/dev/null 2>&1; echo "${SWAP_TYPE}:${SWAP_PARTITION} ${FILESYSTEM}" )
+}
+assert_eq "swap partition: the one that is there; ext3 goes under the name ext4" "partition:/dev/sda3 ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1)"
+assert_eq "none there: no swap, and not a promise of one" "none: ext4" "$(_swap sda2:ext3:R1)"
+assert_eq "no ESP in the config: stop" "stop" "$(_rebase _same /dev/sda2 ESP_PARTITION=)"
 
 echo "=== Partition names ==="
 for p in "/dev/sda2 /dev/sda" "/dev/sdp1 /dev/sdp" "/dev/nvme0n1p3 /dev/nvme0n1" "/dev/nvme0n1 /dev/nvme0n1" \

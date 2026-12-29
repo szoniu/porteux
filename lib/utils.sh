@@ -273,12 +273,23 @@ checkpoint_validate() {
 
 # checkpoint_migrate_to_target — Move checkpoints from /tmp to target disk
 # Called after mounting filesystems so checkpoints survive reformat
+#
+# The set in CHECKPOINT_DIR is the one that counts. With --resume it is a copy of
+# what the target has, without those that failed validation: left on the target, they
+# came back here and their phases were skipped after all.
 checkpoint_migrate_to_target() {
-    local target_dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"
+    local target_dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}" f
     [[ "${CHECKPOINT_DIR}" == "${target_dir}" ]] && return 0
-    mkdir -p "${target_dir}"
-    [[ -d "${CHECKPOINT_DIR}" ]] && cp -a "${CHECKPOINT_DIR}/"* "${target_dir}/" 2>/dev/null || true
-    rm -rf "${CHECKPOINT_DIR}"
+    mkdir -p "${target_dir}" "${CHECKPOINT_DIR}"
+    if cp -a "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null; then
+        for f in "${target_dir}"/*; do
+            if [[ -f "${f}" && ! -e "${CHECKPOINT_DIR}/${f##*/}" ]]; then rm -f "${f}"; fi
+        done
+        rm -rf "${CHECKPOINT_DIR}"
+    else
+        ewarn "Failed to copy checkpoints to target — keeping originals in ${CHECKPOINT_DIR}"
+        return 0
+    fi
     CHECKPOINT_DIR="${target_dir}"
     export CHECKPOINT_DIR
 }
@@ -322,7 +333,10 @@ is_on_partition() {
 
 # same_device — do two paths name the same device?
 same_device() {
-    [[ -n "$1" && -n "$2" && "$(readlink -f "$1" 2>/dev/null)" == "$(readlink -f "$2" 2>/dev/null)" ]]
+    local first
+    # A path that leads nowhere is not the same device as another such path
+    first=$(readlink -f "$1" 2>/dev/null) || return 1
+    [[ -n "${first}" && "${first}" == "$(readlink -f "$2" 2>/dev/null)" ]]
 }
 
 # _resolve_uuid — Resolve UUID to device path

@@ -75,7 +75,7 @@ restore_terminal() {
     if [[ -n "${_GUM_TTY_BEFORE:-}" ]]; then
         stty "${_GUM_TTY_BEFORE}" </dev/tty 2>/dev/null || true
     else
-        stty echo </dev/tty 2>/dev/null || true
+        stty echo icrnl </dev/tty 2>/dev/null || true
     fi
 }
 
@@ -93,7 +93,11 @@ _setup_gum_theme() {
     # With echo off, responses are never displayed. _gum_drain_tty removes them
     # from the input buffer before each interactive gum command.
     # gum handles its own raw mode internally; echo is restored by cleanup or on exit.
-    _GUM_TTY_BEFORE=$(stty -g </dev/tty 2>/dev/null) || _GUM_TTY_BEFORE=""
+    # Once: init_dialog runs again when --resume ends in the wizard, and what it
+    # would find then is the terminal without echo.
+    if [[ -z "${_GUM_TTY_BEFORE}" ]]; then
+        _GUM_TTY_BEFORE=$(stty -g </dev/tty 2>/dev/null) || _GUM_TTY_BEFORE=""
+    fi
     stty -echo </dev/tty 2>/dev/null || true
 
     # Accent: cyan (6), text: white (7), bg: default terminal
@@ -206,7 +210,7 @@ init_dialog() {
 # gum's termenv/bubbletea query the terminal; when stdin is piped (gum choose),
 # responses land on /dev/tty and are read by bubbletea as phantom keystrokes.
 # _gum_time_ms — Current time in milliseconds (for phantom ESC detection)
-# Uses EPOCHREALTIME (bash 5.0+) for sub-second precision; falls back to SECONDS.
+# Uses EPOCHREALTIME (bash 5.0+); falls back to date.
 # Phantom ESC arrives in <50ms, real user ESC takes >200ms — 150ms threshold.
 _gum_time_ms() {
     if [[ -n "${EPOCHREALTIME:-}" ]]; then
@@ -218,7 +222,7 @@ _gum_time_ms() {
         while [[ ${#_f} -lt 3 ]]; do _f+="0"; done
         echo "$(( _s * 1000 + 10#${_f} ))"
     else
-        echo "$(( SECONDS * 1000 ))"
+        date +%s%3N
     fi
 }
 
@@ -241,8 +245,8 @@ _gum_drain_tty() {
     while read -t 0.1 -rsn 1 _ </dev/tty 2>/dev/null; do :; done
 }
 
-# An answer given sooner than this (ms) was not an answer to what the window says:
-# gum itself needs some of that time to start, a person needs more to read.
+# An answer given sooner than this (ms) after gum had started was not an answer to
+# what the window says: nobody reads that fast.
 _GUM_TOO_FAST_MS=300
 
 # Returned by _gum_ask when the terminal's own responses kept closing the window
@@ -259,8 +263,13 @@ _GUM_NO_ANSWER=125
 # has to be back on afterwards, or the plain prompts would never see an end of line.
 _gum_ask() {
     local input="$1"; shift
-    local before answer="" rc took t0 attempt
+    local before answer="" rc took t0 attempt start
     before=$(stty -g </dev/tty 2>/dev/null) || before=""
+    # How long gum takes to start on this machine now, but no more than a second
+    t0=$(_gum_time_ms)
+    gum --version </dev/null &>/dev/null || true
+    start=$(( $(_gum_time_ms) - t0 ))
+    if [[ ${start} -gt 1000 ]]; then start=1000; fi
     for attempt in 1 2 3; do
         stty -icrnl </dev/tty 2>/dev/null || true
         _gum_drain_tty
@@ -281,7 +290,7 @@ _gum_ask() {
         # a key meant for the previous window. Show it again.
         if [[ ${rc} -ne 0 && ${took} -le ${_GUM_PHANTOM_ESC_MS} ]]; then
             rc=${_GUM_NO_ANSWER}
-        elif [[ ${rc} -ne 0 || ${took} -gt ${_GUM_TOO_FAST_MS} ]]; then
+        elif [[ ${rc} -ne 0 || ${took} -gt $(( start + _GUM_TOO_FAST_MS )) ]]; then
             break
         fi
     done

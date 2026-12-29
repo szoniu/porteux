@@ -40,11 +40,12 @@ mv "$(find "${T}" -type f -name gum | head -1)" "${T}/gum-real"
 cat > "${T}/bin/gum" <<WRAPPER
 #!/usr/bin/env bash
 if [[ "\$1" == choose || "\$1" == input ]]; then
-    echo "\$1" >> "\${CASE}/starts"
     if [[ ! -e "\${CASE}/typed" ]]; then
         : > "\${CASE}/starting"
         until [[ -e "\${CASE}/typed" ]]; do sleep 0.05; done
-        sleep 0.5       # from the pipe, through script(1), to the terminal
+        # From the pipe, through script(1), to the terminal. With GUM_HANGS gum
+        # never gets to the key, so only a signal can end this.
+        sleep "\${GUM_HANGS:-0.5}"
     fi
     [[ -z "\${GUM_FAILS:-}" ]] || exit "\${GUM_FAILS}"
 fi
@@ -64,9 +65,12 @@ echo "${rc}" > "${CASE}/code"
 DIALOG
 
 # The whole installer with its own traps: only its last line, the call of main, is
-# replaced by the dialog.
+# replaced by the dialog. init_dialog runs twice when --resume ends in the wizard.
+if [[ "$(tail -1 "${SCRIPT_DIR}/install.sh")" != 'main "$@"' ]]; then
+    echo "  FAIL: the last line of install.sh is not the call of main"; exit 1
+fi
 { sed '$d' "${SCRIPT_DIR}/install.sh" | sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR='${SCRIPT_DIR}'|"
-  echo 'init_dialog; answer=$(dialog_menu "Test" a "First" b "Second"); echo "${answer}" > "${CASE}/answer"'
+  echo 'init_dialog; init_dialog; answer=$(dialog_menu "Test" a "First" b "Second"); echo "${answer}" > "${CASE}/answer"'
 } > "${T}/install-under-test.sh"
 cat > "${T}/installer.sh" <<'INSTALLER'
 #!/usr/bin/env bash
@@ -115,7 +119,7 @@ _case down '' '\e[B\r' "${D}" dialog_menu "Test" a "First" b "Second" &
 _case esc '' '\e' "${D}" dialog_menu "Test" a "First" b "Second" &
 _case ctrlc '' '\003' "${D}" dialog_menu "Test" a "First" b "Second" &
 GUM_FAILS=2 _case error '' '' "${D}" dialog_menu "Test" a "First" b "Second" &
-_case killed '\003' '' "${T}/installer.sh" "${T}/install-under-test.sh" &
+GUM_HANGS=60 _case killed '\003' '' "${T}/installer.sh" "${T}/install-under-test.sh" &
 wait
 
 echo "=== An Enter pressed before the window is an Enter ==="
@@ -136,6 +140,16 @@ assert_eq "Ctrl-C in the window is not an answer" "yes" "$([[ "$(_read ctrlc cod
 assert_eq "a failure of gum is passed on" "2" "$(_read error code)"
 assert_eq "Ctrl-C before the window ends the installer" "130 " "$(_read killed code) $(_read killed answer)"
 
+# Nothing was saved (no init_dialog): the least a shell needs is still put back
+export CASE="${T}/case-bare"; mkdir "${CASE}"
+cat > "${T}/bare.sh" <<'BARE'
+for _m in constants logging utils dialog; do source "${LIB_DIR}/${_m}.sh"; done
+stty -echo -icrnl < /dev/tty; restore_terminal
+stty -a < /dev/tty | tr ' ;' '\n\n' | grep -xE -- '-?(echo|icrnl)' | sort | paste -sd' ' > "${CASE}/after"
+BARE
+timeout 60 script -qec "bash ${T}/bare.sh" /dev/null < /dev/null > /dev/null 2>&1 || true
+assert_eq "without a saved state: echo and Enter work" "echo icrnl" "$(_read bare after)"
+
 echo "=== An answer nobody had the time to read the question for ==="
 # gum is a stub here and so is the clock: every line of the plan is
 # "<milliseconds it took> <answer>"
@@ -146,6 +160,7 @@ DIALOG_CMD=gum
 _gum_drain_tty() { :; }
 _gum_time_ms() { cat "${CASE}/clock"; }
 gum() {
+    if [[ "$1" == --version ]]; then echo $(( $(cat "${CASE}/clock") + START )) > "${CASE}/clock"; fi
     [[ "$1" == choose ]] || return 0
     cat > /dev/null
     local n took answer
@@ -160,12 +175,14 @@ echo "${answer} $(grep -c x "${CASE}/asked")" > "${CASE}/answer"
 ASKED
 # _asked <plan line...> — the answer and how many times the window was shown
 _asked() {
-    export CASE="${T}/case-asked"; rm -rf "${CASE}"; mkdir "${CASE}"
+    export START="${START:-0}" CASE="${T}/case-asked"; rm -rf "${CASE}"; mkdir "${CASE}"
     timeout 60 script -qec "$(printf '%q ' bash "${T}/asked.sh" "$@")" /dev/null < /dev/null > /dev/null 2>&1 || true
     _read asked answer
 }
 assert_eq "after 80 ms: the window is shown again" "b 2" "$(_asked "80 a — First" "2000 b — Second")"
 assert_eq "after 2 s: taken" "a 1" "$(_asked "2000 a — First" "2000 b — Second")"
+assert_eq "gum needs 400 ms to start, the answer came 100 ms later: shown again" "b 2" \
+    "$(START=400 _asked "500 a — First" "2400 b — Second")"
 assert_eq "three times in a row: taken, no endless loop" "a 3" "$(_asked "80 b — Second" "80 b — Second" "80 a — First" "80 b — Second")"
 
 echo ""

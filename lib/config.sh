@@ -31,7 +31,7 @@ config_save() {
             done
         } > "${new}"
     )
-    sync "${new}" 2>/dev/null || true
+    sync "${new}" 2>/dev/null || sync
     mv -f "${new}" "${file}"
 
     einfo "Configuration saved to ${file}"

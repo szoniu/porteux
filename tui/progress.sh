@@ -72,7 +72,12 @@ _adopt_mounted_progress() {
     else
         same_device "$(whole_disk_of "${mounted}")" "${TARGET_DISK:-}" || return 1
     fi
+    # A finished system mounted there is not progress, and checkpoints from before the
+    # disks phase are none either
+    if [[ -e "${dir}/finalize" ]]; then return 1; fi
+    local plain="${CHECKPOINT_DIR}"
     CHECKPOINT_DIR="${dir}"
+    if ! _past_disks_phase; then CHECKPOINT_DIR="${plain}"; return 1; fi
     export CHECKPOINT_DIR
 }
 
@@ -85,8 +90,9 @@ screen_progress() {
     _KEEP_DISK=0
     if [[ "${MODE:-}" == "resume" ]]; then _KEEP_DISK=1; fi
 
-    # A dual-boot config written by hand may leave the ESP out
-    _derive_esp_partition
+    # A dual-boot config written by hand may leave the ESP out. With --resume it is
+    # never guessed: the boot loader would go to another one.
+    if [[ "${_KEEP_DISK}" == "0" ]]; then _derive_esp_partition; fi
 
     # The target is not mounted after a reboot, but its phases are skipped by their
     # checkpoints: the remaining ones would write to the LIVE system. A disk that
@@ -123,6 +129,7 @@ screen_progress() {
         idx=$((idx + 1))
 
         if checkpoint_reached "${phase_name}"; then
+            if [[ "${phase_name}" == "iso_extract" ]]; then iso_cleanup; fi
             einfo "[${idx}/${total}] Skipping ${phase_desc} (checkpoint)"
             continue
         fi
@@ -135,6 +142,9 @@ screen_progress() {
         maybe_exec "after_${phase_name}"
 
         checkpoint_set "${phase_name}"
+        # Not before the checkpoint: writing 2 GB to a slow disk takes minutes, and a
+        # crash in between left neither the ISO nor a word that it was extracted
+        if [[ "${phase_name}" == "iso_extract" ]]; then iso_cleanup; fi
 
         # Save config after disk phase
         if [[ "${phase_name}" == "disks" ]]; then
@@ -261,7 +271,7 @@ _detect_and_handle_resume() {
         # Checkpoints in /tmp are from a run that did not get to the disk, so there
         # is nothing to resume: later ones move to the disk being installed.
         rm -rf "${CHECKPOINT_DIR}"
-        _adopt_mounted_progress && _past_disks_phase || return 1
+        _adopt_mounted_progress || return 1
     fi
 
     # List completed checkpoints for display

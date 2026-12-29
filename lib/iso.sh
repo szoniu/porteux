@@ -230,9 +230,6 @@ iso_extract() {
     try "Unmounting ISO" umount "${iso_mount}"
     rmdir "${iso_mount}"
 
-    # Clean up downloaded ISO to save space
-    rm -f "${iso_path}"
-
     # Verify key directories exist
     if [[ ! -d "${target}/${PORTEUX_MODULES_DIR}" ]]; then
         ewarn "Creating modules directory: ${target}/${PORTEUX_MODULES_DIR}"
@@ -244,6 +241,12 @@ iso_extract() {
     fi
 
     einfo "ISO extracted successfully"
+}
+
+# iso_cleanup — Remove the downloaded ISO, called once its contents are safe on disk
+iso_cleanup() {
+    [[ "${DRY_RUN:-0}" != "1" ]] || return 0
+    rm -f "${MOUNTPOINT}"/tmp/porteux-*.iso
 }
 
 # _find_iso_file — Find existing ISO file on disk (for resume)

@@ -135,6 +135,11 @@ _other_root() { ( mountpoint() { return 0; }; findmnt() { echo "/dev/zz7[/@]"; }
 assert_contains "a root of another disk left at the mount point is not taken for ours" "CODE 1" "$(_other_root)"
 assert_contains "…and it says which" "holds '/dev/zz7'" "$(_other_root)"
 
+echo "=== What is mounted, on a live system without findmnt ==="
+_no_findmnt() { ( command() { [[ "$*" == "-v findmnt" ]] && return 1; builtin command "$@"; }; export PROC_MOUNTS="${T}/mounts"
+    printf '%s\n' "tmpfs / tmpfs rw 0 0" "/dev/zz2 ${MOUNTPOINT} ext4 rw 0 0" > "${PROC_MOUNTS}"; _mounted_root_device ); }
+assert_eq "read from /proc/mounts" "/dev/zz2" "$(_no_findmnt)"
+
 echo "=== Wizard opened by --resume: disk screen (porteux#7) ==="
 # _screen <answers...> — one pass; prints the questions, then the result
 _screen() {

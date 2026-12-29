@@ -400,7 +400,12 @@ release_mountpoint() {
 # _mounted_root_device — what is mounted at MOUNTPOINT (without the [/@] of btrfs)
 _mounted_root_device() {
     local source
-    source=$(findmnt -nro SOURCE "${MOUNTPOINT}" 2>/dev/null | tail -1) || source=""
+    if command -v findmnt &>/dev/null; then
+        source=$(findmnt -nro SOURCE "${MOUNTPOINT}" 2>/dev/null | tail -1) || source=""
+    else
+        # A small live system may not have it, and "" would mean "not our root"
+        source=$(awk -v mp="${MOUNTPOINT}" '$2 == mp { d = $1 } END { print d }' "${PROC_MOUNTS:-/proc/mounts}" 2>/dev/null) || source=""
+    fi
     printf '%s' "${source%%\[*}"
 }
 

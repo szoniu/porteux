@@ -358,7 +358,8 @@ main() {
                     # Config + checkpoints recovered
                     config_load "${CONFIG_FILE}"
                     _adopt_found_installation
-                    dialog_msgbox "Resume: Data Recovered" \
+                    # --non-interactive never prompts
+                    [[ "${NON_INTERACTIVE:-0}" == "1" ]] || dialog_msgbox "Resume: Data Recovered" \
                         "Found previous installation on ${RESUME_FOUND_PARTITION}.\n\nDisk: ${TARGET_DISK}\nEFI:  ${ESP_PARTITION:-?}\nHost: ${HOSTNAME:-?}" || true
                     ;;
                 1)

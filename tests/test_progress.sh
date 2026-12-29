@@ -82,6 +82,7 @@ _go() {
         for v in iso_verify iso_extract bootloader_install persistence_setup modules_download_optional \
                  system_configure system_create_users umpc_apply_quirks system_finalize; do eval "${v}() { :; }"; done
         modules_list_installed() { _t end; }
+        iso_cleanup() { echo "cleanup $([[ -e "${CHECKPOINT_DIR}/iso_extract" ]] && echo after || echo before)" > "${T}/iso"; }
         dialog_infobox() { :; }; dialog_msgbox() { :; }
         dialog_yesno() { [[ "${answer}" == yes ]]; }
         screen_progress
@@ -91,6 +92,8 @@ _go() {
 
 echo "=== New installation ==="
 assert_eq "partitions once, then the rest" "FORMAT mount iso end" "$(_go full "" "" root yes)"
+
+assert_eq "the ISO goes only when its extraction is recorded" "cleanup after" "$(cat "${T}/iso")"
 
 echo "=== --resume never partitions (porteux#7) ==="
 # The first mount is for looking at the checkpoints, the second is the disks phase,
@@ -120,6 +123,8 @@ assert_eq "…also when the disks checkpoint has gone missing" "mount iso end" \
     "$(LEFT_CPS="preflight iso_extract" _go install "" "${R}" root yes LEFT="${R}")"
 assert_eq "still mounted, the config does not name it: stop, not FORMAT" "STOP" "$(_go install "" "" root yes LEFT=/dev/x2)"
 assert_contains "…and points to --resume" "install.sh --resume" "$(cat "${T}/err")"
+assert_eq "a finished system mounted there is not progress: no question" "FORMAT mount iso end" \
+    "$(LEFT_CPS="preflight disks finalize" _go install "" "" root yes LEFT=/dev/x2)"
 assert_eq "start fresh: partitions" "FORMAT mount iso end" "$(_go install "" "" root no LEFT=/dev/x2)"
 # Another disk is chosen now. Nobody asks about the old one and nothing on it is
 # touched, so --resume can still find it.
