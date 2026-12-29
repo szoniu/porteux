@@ -367,6 +367,10 @@ cd porteux
 ./install.sh
 ```
 
+### Ponowna instalacja z nośnika PorteuX
+
+Nośnik PorteuX, który znajdzie na dysku zainstalowane PorteuX, uruchamia je zamiast siebie. Instalator nie nadpisze wtedy dysku, z którego sam działa: odmówi i niczego nie zmieni. Uruchom nośnik jeszcze raz z pozycji „Copy To RAM".
+
 ### Użyj tmux — ochrona przed zerwaniem SSH
 
 **Ważne:** Jeśli połączenie SSH się zerwie, instalacja w zwykłej sesji zostanie przerwana. **Zawsze uruchamiaj installer w tmux:**

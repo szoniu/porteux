@@ -229,6 +229,8 @@ iso_extract() {
         einfo "[DRY-RUN] Would extract ${iso_path} → ${target}"
         return 0
     fi
+    # Writing over modules that are in use takes this system down
+    require_disk_not_live "$(whole_disk_of "${ROOT_PARTITION:-}")"
 
     # Create mount point for ISO
     local iso_mount

@@ -341,6 +341,28 @@ disk_plan_dualboot() {
 
 # --- Phase 2: Execution ---
 
+# _live_system_on — Does the running system read its modules from disk $1?
+_live_system_on() {
+    local f file dev mnt
+    for f in "${SYSFS:-/sys}"/block/loop*/loop/backing_file; do
+        [[ -f "${f}" ]] || continue
+        read -r file < "${f}" || true
+        [[ "${file}" == *.xzm ]] || continue
+        while read -r dev mnt _; do
+            if [[ "${dev}" =~ ^"$1"p?[0-9]+$ && "${file}" == "${mnt}"/* ]]; then return 0; fi
+        done < "${PROC_MOUNTS:-/proc/mounts}"
+    done
+    return 1
+}
+
+# require_disk_not_live — Stop before writing to the disk this system runs from
+#
+# A PorteuX medium that finds PorteuX on a disk starts that one, not itself.
+require_disk_not_live() {
+    if ! _live_system_on "$1"; then return 0; fi
+    die "This system runs from $1: the medium has found the PorteuX that is there and started it instead of its own. Nothing was changed. Restart the medium and choose 'Copy To RAM' (or add copy2ram to the boot line), then run the installer again."
+}
+
 # cleanup_target_disk — Unmount all partitions on target disk and deactivate swap
 # Required before repartitioning (existing partitions may block sfdisk)
 cleanup_target_disk() {
@@ -350,6 +372,7 @@ cleanup_target_disk() {
         einfo "[DRY-RUN] Would cleanup ${disk}"
         return 0
     fi
+    require_disk_not_live "${disk}"
 
     einfo "Cleaning up ${disk} (unmounting partitions, deactivating swap)..."
 

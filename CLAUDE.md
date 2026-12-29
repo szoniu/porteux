@@ -305,6 +305,7 @@ bash tests/test_resume.sh        # --resume: scan, finished and foreign systems,
 bash tests/test_progress.sh      # When the disk may be partitioned, and when never
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
+bash tests/test_live_system.sh   # The disk the live system runs from is not written over
 bash tests/test_gum_keys.sh      # Enter pressed before a gum window is there; terminal restored
 bash tests/test_hardware.sh      # GPU database lookups (TODO)
 bash tests/test_disk.sh          # Disk planning dry-run with sfdisk scripts (TODO)
@@ -536,6 +537,7 @@ tail -f /tmp/porteux-installer.log
 - **rc.local for automation**: PorteuX uses `/etc/rc.d/rc.local` for first-boot scripts (sysvinit)
 - **GitHub release downloads**: ISO + module URLs are RESOLVED from the `porteux/porteux` GitHub release assets (`porteux_resolve_asset_url` in `iso.sh`), never hand-constructed — filenames embed per-variant app versions and date stamps (e.g. `porteux-2.6-current-lxqt-2.3.0-x86_64.iso`, `08-multilanguage-current-20260228.xzm`). Asset URLs redirect, so curl needs `-L`.
 - **Persistence dir is split**: boot param uses `PORTEUX_PERSISTENCE_DIR` (`/porteux`); config is written to `PORTEUX_CHANGES_DIR` (`/porteux/changes`). Don't conflate them.
+- **A PorteuX medium starts the PorteuX it finds on a disk, not itself** (the boot script searches all devices). Reinstalling then writes to the disk the live system runs from: the partition table was replaced, mkfs failed, nothing was left. `require_disk_not_live` stops before that; from `Copy To RAM` it works.
 - **EFI is syslinux up to 2.9, GRUB since 3.0**: the 2.x ISO ships `EFI/BOOT/bootx64.efi` whose `syslinux.cfg` does `INCLUDE ../../boot/syslinux/porteux.cfg`; the ESP needs BOTH `/EFI/BOOT` and `/boot/syslinux`. All boot config lives in `porteux.cfg` (single source for BIOS + EFI). In 3.0 it is `boot/grub/grub.cfg`, plus a `porteux.cfg` next to the kernel in `boot/porteux`; `_apply_boot_config` writes to whichever of the three is there. Until 29.12.2026 the settings of the wizard did not reach `grub.cfg`: the system ran with upstream's `changes=EXIT:`, and a power cut lost everything since the start.
 - **Non-base locales need a module**: base glibc only has `C`/`en_US`. Selecting any other locale (pl_PL, de_DE, en_GB...) auto-downloads `08-multilanguage` (glibc-i18n) into the auto-loading `/porteux/modules/` (see `modules_ensure_locale_support`).
 - **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition table before/after (`sfdisk --dump`, not `lsblk`), then format. Anything other than exactly one new partition aborts (`_disk_resolve_appended_root`); there is no fallback to "the last one".
