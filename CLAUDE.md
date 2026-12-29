@@ -580,6 +580,8 @@ tail -f /tmp/porteux-installer.log
 - **The root partition is never guessed.** It used to be the first partition with the chosen filesystem, which can be somebody else's Linux. `_derive_esp_partition` looks for the ESP only.
 - **Checkpoints in `/tmp` on a disk do not make an interrupted installation:** finished ones (`finalize`) are skipped, and only files owned by root count. The config is data, not code: `_is_plain_config` lets through `NAME='value'` lines only.
 - **Another disk chosen in the wizard of `--resume` is a new installation** (`resume_abandon`); the old one stays as it is.
+- **"Nothing found" may be said only after really looking everywhere:** no root, no `lsblk` or `blkid`, and a partition that cannot be mounted have messages of their own (`RESUME_PROBLEM`, code 3), because that one points to a new installation.
+- The ISO is removed only after the `iso_extract` checkpoint is on the disk (`iso_cleanup`).
 - Mounting is idempotent and stops when `MOUNTPOINT` holds the root of another disk. The exit trap unmounts only what this process has mounted (`_TARGET_MOUNTED`).
 - **`_gum_ask` is the only place that starts gum to ask something** (void#54): it switches off the translation of Enter into a line feed (`stty -icrnl`) and restores the terminal on every way out.
 
