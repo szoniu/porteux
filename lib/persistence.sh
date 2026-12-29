@@ -49,7 +49,11 @@ _setup_persistent_changes() {
     mkdir -p "${changes_dir}"
 
     einfo "Persistence directory created: /${PORTEUX_CHANGES_DIR}"
-    einfo "Boot parameter: changes=/${PORTEUX_PERSISTENCE_DIR}"
+    if [[ "${FILESYSTEM:-}" == "fat32" ]]; then
+        ewarn "FAT32 cannot hold a folder of changes: they are kept in RAM and saved only at a clean shutdown"
+    else
+        einfo "Boot parameter: changes=/${PORTEUX_PERSISTENCE_DIR}"
+    fi
 
     # Create a marker file to indicate persistence is configured
     echo "# PorteuX persistence configuration" > "${changes_dir}/.persistence"

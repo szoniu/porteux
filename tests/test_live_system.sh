@@ -57,6 +57,9 @@ assert_eq "…it says what to do" "1" "$(grep -c 'Copy To RAM' "${T}/out" || tru
 _from /mnt/sr0/porteux/base/001-core.xzm
 assert_eq "from the medium: goes on" "went on" "$(_run cleanup_target_disk)"
 assert_eq "something else holds the disk: stop before the partition table" " umount" "$(BUSY=1 _run cleanup_target_disk)"
+echo '/dev/zz3 /media/Disk\0401 ext4 rw 0 0' >> "${PROC_MOUNTS}"
+assert_eq "a path with a space: found busy as well" "1" "$(BUSY=1 _run cleanup_target_disk >/dev/null; grep -c 'in use' "${T}/out" || true)"
+assert_eq "…and unmounted by its real name" "1" "$( ( _run() { :; }; TARGET_DISK=/dev/zz; umount() { echo "[$1]"; }; swapoff() { :; }; whole_disk_of() { echo /dev/other; }; cleanup_target_disk ) 2>/dev/null | grep -cF '[/media/Disk 1]' || true)"
 assert_eq "…and it says what" "1" "$(grep -c 'is in use and cannot be unmounted' "${T}/out" || true)"
 
 echo ""

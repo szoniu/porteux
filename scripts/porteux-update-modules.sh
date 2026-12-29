@@ -201,6 +201,13 @@ fix_persistence() {
     # unset means "leave whatever login= the labels already carry".
     local login_param=""
     [[ -n "${LOGIN_USER:-}" ]] && login_param="login=${LOGIN_USER}"
+    # A folder on FAT32 cannot hold the changes: the installer leaves EXIT: there
+    local d changes="changes=${base}"
+    for d in "${MNT_DIR:-/mnt}"/*; do
+        if [[ -d "${d}${base}/base" ]] && d="${d}" awk '$2 == ENVIRON["d"] && $3 == "vfat" { v = 1 } END { exit !v }' "${PROC_MOUNTS:-/proc/mounts}"; then
+            changes="changes=EXIT:${base}"
+        fi
+    done
     local rc=0
     for c in "${cfgs[@]}"; do
         # cp -f, never cp -a: the ESP copy lives on FAT32, where --preserve=all
@@ -209,7 +216,7 @@ fix_persistence() {
             echo "WARN: cannot write a backup next to ${c} — skipping it" >&2
             rc=1; continue
         fi
-        awk -v changes_param="changes=${base}" -v login_param="${login_param}" '
+        awk -v changes_param="${changes}" -v login_param="${login_param}" '
         BEGIN { curlabel="" }
         {
             line=$0

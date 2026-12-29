@@ -177,6 +177,9 @@ assert_eq "--fix-persistence there: only the entry of PorteuX" "root=/dev/zz3|ch
 assert_eq "DEFAULT in the first line: replaced, not lost" "DEFAULT graphical" "$(grep DEFAULT "${T}/porteux.cfg")"
 mkdir -p "${T}/q"; _grub_cfg | tr '"' "'" > "${T}/q/grub.cfg"; _rewrite_boot_config "${T}/q/grub.cfg" >/dev/null 2>&1
 assert_eq "names in single quotes: fresh stays fresh" "1" "$(grep -c 'vmlinuz baseonly norootcopy' "${T}/q/grub.cfg" || true)"
+mkdir -p "${T}/fatmnt/zz2/porteux/base"; echo "/dev/zz2 ${T}/fatmnt/zz2 vfat rw 0 0" > "${T}/fatmounts"; _grub_cfg > "${F}/grub/grub.cfg"
+ALLOW_NONROOT_FIX=1 MNT_DIR="${T}/fatmnt" PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${F}/grub/grub.cfg" > /dev/null 2>&1 || true
+assert_eq "--fix-persistence on a FAT32 installation: the same" "changes=EXIT:/porteux copy2ram kvm.enable_virt_at_load=0" "$(_args "${F}/grub/grub.cfg" "Copy To RAM")"
 FILESYSTEM=fat32; _install 3; unset FILESYSTEM
 assert_eq "FAT32 cannot hold a folder of changes: as upstream has it" "changes=EXIT:/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"
 

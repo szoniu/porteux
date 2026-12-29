@@ -408,12 +408,12 @@ cleanup_target_disk() {
     local mnt dir
     for mnt in "${mounts[@]}"; do
         [[ -z "${mnt}" ]] && continue
-        printf -v dir '%b' "${mnt}"    # a space is written as \040
+        printf -v dir '%b' "${mnt//\\/\\0}"    # a space is written as \040
         # Not lazily: a disk that is still in use gets a new partition table all the same,
         # and mkfs fails after that
         if umount "${dir}" 2>/dev/null; then
             einfo "Unmounted: ${dir}"
-        elif awk -v m="${mnt}" '$2 == m { found = 1 } END { exit !found }' "${PROC_MOUNTS:-/proc/mounts}"; then
+        elif m="${mnt}" awk '$2 == ENVIRON["m"] { found = 1 } END { exit !found }' "${PROC_MOUNTS:-/proc/mounts}"; then
             die "${mnt} on ${disk} is in use and cannot be unmounted. Nothing was erased. Close what uses it, or restart the medium with 'Copy To RAM', then run the installer again."
         fi
     done

@@ -274,10 +274,13 @@ _is_finished() {
 }
 
 # _is_used_root — is there anything in the root directory $1 to install over?
-# The checkpoints lie in /tmp and do not live long once the system is in use.
+#
+# Any file. Empty directories are mount points somebody has made, and what is mounted on
+# them (the ESP, a /home to be kept) is on another filesystem. Snapshots are too, but
+# there a system can be: openSUSE has nothing else in the root of its btrfs.
 _is_used_root() {
-    compgen -G "$1${CHECKPOINT_DIR_SUFFIX}/*" >/dev/null ||
-        [[ -e "$1/etc/os-release" || -L "$1/etc/os-release" || -d "$1/porteux/base" ]]
+    [[ -n "$(find "$1" -xdev ! -type d ! -path "$1/lost+found/*" 2>/dev/null | head -1)" ]] ||
+        compgen -G "$1/.snapshots/*" >/dev/null
 }
 
 # _refuse_used_root — The manual scheme does not install over a system
@@ -293,18 +296,20 @@ _refuse_used_root() {
     else
         with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _is_used_root || return 0
     fi
-    die "${ROOT_PARTITION} holds an installed or half-installed system, and manual partitioning does not format it. Nothing was changed. To go on with an interrupted installation, run ./install.sh --resume. To install over it, format the partition first."
+    die "${ROOT_PARTITION} holds a system or other files, and manual partitioning does not format it. Nothing was changed. To go on with an interrupted installation, run ./install.sh --resume. To install over it, format the partition first."
 }
 
-# _finished_systems — What the partitions about to be erased hold, one per line
+# _finished_systems — What is on the target of this installation, one per line
 #
-# Only what cannot be ruled out: a finished system, a closed encrypted partition, or a
-# disk that cannot be looked at.
+# Only what cannot be ruled out: a finished system, a closed container, a root that
+# cannot be mounted, or a disk that cannot be looked at. A dual boot into free space
+# erases nothing, but over a finished system it would install a second one.
 _finished_systems() {
-    local target part fstype list
+    local target part fstype list rc free_space=0
     case "${PARTITION_SCHEME:-auto}" in
         auto)      target="${TARGET_DISK:-}" ;;
-        dual-boot) target="${ROOT_PARTITION:-}" ;;    # empty: a new one in free space
+        dual-boot) target="${ROOT_PARTITION:-${TARGET_DISK:-}}"
+                   if [[ -z "${ROOT_PARTITION:-}" ]]; then free_space=1; fi ;;
         *)         target="" ;;
     esac
     [[ -n "${target}" ]] || return 0
@@ -313,14 +318,21 @@ _finished_systems() {
         return 0
     fi
     while read -r part fstype; do
+        rc=0
         case "${fstype}" in
-            "") ;;
-            crypto_LUKS)
+            ""|swap) continue ;;
+            crypto_LUKS|*_member)
                 # Open, it has a child in this list
-                if [[ "$(lsblk -nrpo NAME "${part}" 2>/dev/null | wc -l)" -le 1 ]]; then
-                    echo "${part}: encrypted and closed, a system in it cannot be seen"
-                fi ;;
-            *) if with_installed_root "${part}" "${fstype}" _is_finished; then echo "${part}: a finished system"; fi ;;
+                if [[ "$(lsblk -nrpo NAME "${part}" 2>/dev/null | wc -l)" -gt 1 ]]; then continue; fi
+                rc=33 ;;
+            *) with_installed_root "${part}" "${fstype}" _is_finished || rc=$? ;;
+        esac
+        if [[ ${rc} -eq 0 ]]; then echo "${part}: a finished system"; continue; fi
+        # The neighbours of a dual boot are no surprise
+        if [[ ${free_space} -eq 1 ]]; then continue; fi
+        case "${rc} ${fstype}" in
+            33*) echo "${part}: ${fstype}, closed, a system in it cannot be seen" ;;
+            "32 ext"[234]|"32 xfs"|"32 btrfs"|"32 f2fs") echo "${part}: cannot be mounted to look at it" ;;
         esac
     done <<< "${list}"
 }
@@ -337,10 +349,10 @@ _confirm_over_finished() {
     [[ -n "${found}" ]] || return 0
     if [[ "${NON_INTERACTIVE:-0}" != "1" ]]; then
         answer=$(dialog_inputbox "Finished System Found" \
-            "This installation erases:\n\n${found}\n\nIf the installation has just ended, the system is ready: leave this empty and reboot.\n\nType ERASE to install over it:") || answer=""
+            "On the target of this installation there is:\n\n${found}\n\nIf the installation has just ended, the system is ready: leave this empty and reboot.\n\nType ERASE to install all the same:") || answer=""
     fi
     if [[ "${answer}" == "ERASE" ]]; then return 0; fi
-    die "The target of this configuration holds a finished system, or one cannot be ruled out: ${found//$'\n'/; }. Nothing was changed. If the installation has just ended, the system is ready: reboot. To install over it, run the installer without --non-interactive and type ERASE."
+    die "The target of this configuration holds a finished system, or one cannot be ruled out: ${found//$'\n'/; }. Nothing was changed. If the installation has just ended, the system is ready: reboot. To install all the same, run the installer without --non-interactive and type ERASE."
 }
 
 # _detect_and_handle_resume — Check for previous progress and ask user
