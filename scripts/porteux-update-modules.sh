@@ -179,6 +179,8 @@ fix_persistence() {
     fi
     for c in "${search[@]}"; do
         [[ -f "${c}" ]] || continue
+        # The medium it was started from is read-only and needs no repair
+        [[ ${#CFG_PATHS[@]} -gt 0 || -w "${c}" ]] || continue
         # A grub.cfg of another system on this computer is not ours
         grep -qE '^[[:space:]]*(APPEND|linux[[:space:]]+/boot/porteux/)' "${c}" 2>/dev/null || continue
         cfgs+=("${c}")
