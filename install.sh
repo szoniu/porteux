@@ -348,6 +348,8 @@ main() {
             run_post_install
             ;;
         resume)
+            # As a user every mount fails, and the answer would be "nothing found"
+            if [[ "${DRY_RUN}" != "1" ]]; then is_root || die "Must run as root"; fi
             local resume_rc=0
             # First, because there may be more than one installation to choose from
             init_dialog

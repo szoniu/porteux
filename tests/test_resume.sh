@@ -141,6 +141,10 @@ assert_eq "nothing: code 2" "2 " "$(_resume)"
 _reset; _disk sda sda1:swap:R1; _install sda1 "" 1
 assert_eq "unsupported filesystem is skipped" "2 " "$(_resume)"
 _reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; mkdir -p "${DEV}/sda1"; _install sda2 "" 1
+_reset; _disk sda sda1:ext4:R1 sda2:btrfs:R2; mkdir -p "${DEV}/sda1/etc"
+rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?
+assert_eq "a partition that cannot be mounted: said by name, not 'nothing found'" "3 1" "${rc} $(grep -c 'could not be mounted: /dev/sda2[.]' <<< "${RESUME_PROBLEM}")"
+_reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; mkdir -p "${DEV}/sda1"; _install sda2 "" 1
 assert_eq "goes on when the first partition has nothing" "0 /dev/sda2" "$(_resume)"
 
 # Mounting the top level of a btrfs always works, so it would hide @
@@ -350,6 +354,10 @@ _swap() {
 assert_eq "swap partition: the one that is there; ext3 goes under the name ext4" "partition:/dev/sda3 ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1)"
 assert_eq "none there: no swap, and not a promise of one" "none: ext4" "$(_swap sda2:ext3:R1)"
 assert_eq "no ESP in the config: stop" "stop" "$(_rebase _same /dev/sda2 ESP_PARTITION=)"
+
+_uuid() { ( BLKID="$1"; blkid() { echo "${BLKID}"; }; get_uuid /dev/sda2 || echo none ); }
+assert_eq "a UUID" "1b2C-3d" "$(_uuid 1b2C-3d)"
+assert_eq "the line that the blkid of busybox prints is not one" "none" "$(_uuid '/dev/sda2: UUID="1b2C-3d" TYPE="ext4"')"
 
 echo "=== Partition names ==="
 for p in "/dev/sda2 /dev/sda" "/dev/sdp1 /dev/sdp" "/dev/nvme0n1p3 /dev/nvme0n1" "/dev/nvme0n1 /dev/nvme0n1" \

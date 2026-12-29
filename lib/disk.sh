@@ -673,9 +673,13 @@ unmount_filesystems() {
 }
 
 # get_uuid — Get UUID of a partition
+# Only a bare UUID counts: the blkid of busybox ignores the options and prints a line
+# with the device name in it, which is different after every reboot.
 get_uuid() {
-    local partition="$1"
-    blkid -s UUID -o value "${partition}" 2>/dev/null
+    local uuid
+    uuid=$(blkid -s UUID -o value "$1" 2>/dev/null) || return 1
+    [[ "${uuid}" =~ ^[A-Za-z0-9-]+$ ]] || return 1
+    printf '%s\n' "${uuid}"
 }
 
 # get_partuuid — Get PARTUUID of a partition

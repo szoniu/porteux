@@ -47,7 +47,7 @@ _existing_root_mount() {
 # with_installed_root — Run a function with the root directory of a partition
 # Usage: with_installed_root /dev/sdX2 btrfs function [args...]
 # The function gets the directory as its last argument. An existing mount is
-# used if there is one. Returns 1 when the partition cannot be mounted.
+# used if there is one. Returns 32, as mount does, when it cannot be mounted.
 with_installed_root() {
     local part="$1" fstype="$2"
     shift 2
@@ -58,10 +58,10 @@ with_installed_root() {
         return "${rc}"
     fi
 
-    mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 1
+    mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 32
     if ! _mount_installed_root "${part}" "${fstype}" "${mp}"; then
         rmdir "${mp}" 2>/dev/null || true
-        return 1
+        return 32
     fi
     "$@" "${mp}" || rc=$?
     umount "${mp}" 2>/dev/null || umount -l "${mp}" 2>/dev/null || true
@@ -145,7 +145,7 @@ _copy_resume_data() {
 # _scan_filesystems — Look at every filesystem the kernel can see right now
 # Fills _RESUME_CANDIDATES with "partition fstype" and changes nothing else.
 _scan_filesystems() {
-    local part fstype
+    local part fstype rc
     _RESUME_CANDIDATES=()
     while IFS=' ' read -r part fstype; do
         case "${fstype}" in
@@ -154,8 +154,12 @@ _scan_filesystems() {
         esac
         # Never the system this installer is running from
         if findmnt -rn -o TARGET -S "${part}" 2>/dev/null | grep -x '/' >/dev/null; then continue; fi
-        if with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)"; then
+        rc=0
+        with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
+        if [[ ${rc} -eq 0 ]]; then
             _RESUME_CANDIDATES+=("${part} ${fstype}")
+        elif [[ ${rc} -eq 32 && " ${_RESUME_UNREADABLE:-} " != *" ${part} "* ]]; then
+            _RESUME_UNREADABLE+="${_RESUME_UNREADABLE:+ }${part}"
         fi
     done < <(lsblk -lnpo PATH,FSTYPE 2>/dev/null || true)
     [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]
@@ -209,6 +213,7 @@ try_resume_from_disk() {
     RESUME_HAS_CONFIG=0
     RESUME_FSTAB=""
     RESUME_PROBLEM=""
+    _RESUME_UNREADABLE=""
 
     # Without them the scan sees no disks at all, and "nothing found" would be a lie
     local tool
@@ -225,6 +230,9 @@ try_resume_from_disk() {
     export RESUME_FOUND_PARTITION RESUME_FOUND_FSTYPE RESUME_HAS_CONFIG
 
     if [[ -z "${RESUME_FOUND_PARTITION}" ]]; then
+        if [[ -z "${RESUME_PROBLEM}" && -n "${_RESUME_UNREADABLE}" ]]; then
+            RESUME_PROBLEM="No interrupted installation was found, but these partitions could not be mounted: ${_RESUME_UNREADABLE}. If it is on one of them, check the filesystem first."
+        fi
         if [[ -n "${RESUME_PROBLEM}" ]]; then return 3; fi
         ewarn "No previous installation data found on any partition"
         return 2

@@ -264,8 +264,18 @@ _keep_resumed_disk() {
         PARTITION_SCHEME="dual-boot"
         ESP_REUSE="yes"
     fi
+    # Next to another system it is a dual-boot, whatever was guessed from the disks:
+    # only then does the boot loader look for the others
+    if declare -p DETECTED_OSES >/dev/null 2>&1; then
+        local os
+        for os in "${!DETECTED_OSES[@]}"; do
+            is_on_partition "${ROOT_PARTITION}" "${os}" && continue
+            PARTITION_SCHEME="dual-boot"
+            ESP_REUSE="yes"
+        done
+    fi
     PARTITION_SCHEME="${PARTITION_SCHEME:-auto}"
-    export ROOT_PARTITION PARTITION_SCHEME ESP_PARTITION
+    export ROOT_PARTITION PARTITION_SCHEME ESP_PARTITION ESP_REUSE
 
     dialog_msgbox "Resuming" \
         "The interrupted installation on ${disk} will be continued.\n\n\
