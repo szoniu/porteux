@@ -153,15 +153,32 @@ assert_eq "…and the base is the old one" "003-lxqt-1.xzm" "$(cd "${U}/disk/por
 echo "=== The checksum of the ISO ==="
 # The release has had no sha256sum.txt since 3.0: nothing was verified
 _verify() {
-    ( ISO_FILE="${T}/porteux-9.iso" ISO_FILENAME=porteux-9.iso ISO_URL=https://example.org/v9/porteux-9.iso; echo iso > "${ISO_FILE}"
-      _PORTEUX_RELEASE_JSON='[{"name": "other.iso", "digest": "sha256:'"$(echo iso | sha256sum | cut -d' ' -f1)"'", "browser_download_url": "https://example.org/v9/other.iso"},
-        {"name": "porteux-9.iso", "digest": '"$1"', "browser_download_url": "https://example.org/v9/porteux-9.iso"}]'
+    ( ISO_FILE="${T}/porteux-9.iso" ISO_FILENAME=porteux-9.iso ISO_URL=https://github.com/porteux/porteux/releases/download/v9/porteux-9.iso; echo iso > "${ISO_FILE}"
+      _PORTEUX_RELEASE_JSON='[{"name": "other.iso", "digest": "sha256:'"$(printf '%064d' 1)"'", "browser_download_url": "https://github.com/porteux/porteux/releases/download/v9/other.iso"},
+        {"name": "porteux-9.iso", '"$1"'"browser_download_url": "https://github.com/porteux/porteux/releases/download/v9/porteux-9.iso"}]'
       curl() { return 22; }; stat() { echo 200000000; }
       iso_verify 2>&1 && echo OK || echo REFUSED ) | grep -o 'SHA256 verification passed\|SHA256 mismatch\|skipping verification\|^OK\|^REFUSED' | paste -sd' ' -
 }
-assert_eq "taken from the list of files of the release" "SHA256 verification passed OK" "$(_verify "\"sha256:$(echo iso | sha256sum | cut -d' ' -f1)\"")"
-assert_eq "a damaged file is refused" "SHA256 mismatch REFUSED" "$(_verify "\"sha256:$(printf '%064d' 0)\"")"
-assert_eq "none given: a warning, not the one of the file before it" "skipping verification OK" "$(_verify null)"
+assert_eq "taken from the list of files of the release" "SHA256 verification passed OK" "$(_verify "\"digest\": \"sha256:$(echo iso | sha256sum | cut -d' ' -f1)\", ")"
+assert_eq "a damaged file is refused" "SHA256 mismatch REFUSED" "$(_verify "\"digest\": \"sha256:$(printf '%064d' 0)\", ")"
+assert_eq "none given: a warning, not the one of the file before it" "skipping verification OK" "$(_verify '"digest": null, ')"
+assert_eq "…also when there is no such field at all" "skipping verification OK" "$(_verify '')"
+
+echo "=== Boot configs that are not ours, or not as usual ==="
+_foreign() { printf '%s\n' "menuentry 'Arch' {" "	linux /boot/vmlinuz-linux root=/dev/zz3" "}" "menuentry 'PorteuX' {" "	linux /boot/porteux/vmlinuz changes=EXIT:/porteux" "}"; }
+_shared_esp() { mkdir -p "${T}/mnt/boot/efi/boot/grub"; _foreign > "${T}/mnt/boot/efi/boot/grub/grub.cfg"; }
+( eval "$(declare -f _install | sed 's/_bootloader_install_efi > /_shared_esp; _bootloader_install_efi > /')"; _install 3 )
+assert_eq "the menu of another system on a shared ESP stays" "" "$(diff <(_foreign) "${G}")"
+assert_eq "…and PorteuX gets its settings all the same" "changes=/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"
+_foreign > "${F}/grub/grub.cfg"
+ALLOW_NONROOT_FIX=1 bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${F}/grub/grub.cfg" > /dev/null 2>&1 || true
+assert_eq "--fix-persistence there: only the entry of PorteuX" "root=/dev/zz3|changes=/porteux" "$(_args "${F}/grub/grub.cfg" "x" ; awk '/vmlinuz-linux/ { print $3 }' "${F}/grub/grub.cfg")|$(awk '/porteux\/vmlinuz/ { print $3 }' "${F}/grub/grub.cfg")"
+{ echo "DEFAULT text"; _syslinux_cfg; } > "${T}/porteux.cfg"; _rewrite_boot_config "${T}/porteux.cfg" >/dev/null 2>&1
+assert_eq "DEFAULT in the first line: replaced, not lost" "DEFAULT graphical" "$(grep DEFAULT "${T}/porteux.cfg")"
+mkdir -p "${T}/q"; _grub_cfg | tr '"' "'" > "${T}/q/grub.cfg"; _rewrite_boot_config "${T}/q/grub.cfg" >/dev/null 2>&1
+assert_eq "names in single quotes: fresh stays fresh" "1" "$(grep -c 'vmlinuz baseonly norootcopy' "${T}/q/grub.cfg" || true)"
+FILESYSTEM=fat32; _install 3; unset FILESYSTEM
+assert_eq "FAT32 cannot hold a folder of changes: as upstream has it" "changes=EXIT:/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"
 
 echo "=== Cut off between the download and the extraction ==="
 # Only iso_download said where the file is, and --resume skips it
@@ -179,7 +196,7 @@ echo "=== What --resume checks again ==="
 source "${SCRIPT_DIR}/tui/progress.sh"
 # _kept <what is on the target> <checkpoints> — those that are left
 _kept() {
-    ( CHECKPOINT_DIR="${T}/cp"; ROOT_PARTITION=/dev/null; rm -rf "${CHECKPOINT_DIR}" "${MOUNTPOINT}"; mkdir -p "${CHECKPOINT_DIR}" "${MOUNTPOINT}/tmp"
+    ( CHECKPOINT_DIR="${T}/cp"; ROOT_PARTITION=/dev/null ISO_URL=https://example.org/porteux-9.iso; rm -rf "${CHECKPOINT_DIR}" "${MOUNTPOINT}"; mkdir -p "${CHECKPOINT_DIR}" "${MOUNTPOINT}/tmp"
       for f in $1; do mkdir -p "$(dirname "${MOUNTPOINT}/${f}")"; touch "${MOUNTPOINT}/${f}"; done; for c in $2; do touch "${CHECKPOINT_DIR}/${c}"; done
       mountpoint() { :; }; _validate_and_clean_checkpoints >/dev/null 2>&1; command ls "${CHECKPOINT_DIR}" | paste -sd' ' - )
 }

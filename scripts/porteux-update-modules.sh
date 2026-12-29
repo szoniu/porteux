@@ -185,7 +185,7 @@ fix_persistence() {
         grep -qE '^[[:space:]]*(APPEND|linux[[:space:]]+/boot/porteux/)' "${c}" 2>/dev/null || continue
         cfgs+=("${c}")
     done
-    [[ ${#cfgs[@]} -gt 0 ]] || { echo "ERR: no PorteuX boot config found (looked in: ${search[*]}). Point at it with --cfg /mnt/<dev>/boot/grub/grub.cfg (3.0 and later) or --cfg /mnt/<dev>/boot/syslinux/porteux.cfg" >&2; exit 1; }
+    [[ ${#cfgs[@]} -gt 0 ]] || { echo "ERR: no PorteuX boot config found (looked in: ${search[*]}). Point at it with --cfg /mnt/<dev>/boot/porteux/porteux.cfg on the ESP (3.0 and later) or --cfg /mnt/<dev>/boot/syslinux/porteux.cfg" >&2; exit 1; }
 
     echo "Boot configs to repair:"
     printf '  %s\n' "${cfgs[@]}"
@@ -217,7 +217,7 @@ fix_persistence() {
             if ($1=="menuentry") { curlabel=line }
             head=""
             if (toupper($1)=="APPEND") { head="APPEND"; at=index(line,$1)+length($1) }
-            if ($1=="linux") { at=index(line,$2)+length($2); head=substr(line, 1, at-1) }
+            if ($1=="linux" && $2 ~ /^\/boot\/porteux\//) { at=index(line,$2)+length($2); head=substr(line, 1, at-1) }
             if (head != "") {
                 rest=substr(line, at)
                 gsub(/[[:space:]]+changes=[^[:space:]]+/, "", rest)
@@ -275,6 +275,16 @@ _ub_cleanup() {
     return 0
 }
 
+# A new base with the old kernel does not start, and only boot/syslinux is updated below
+# (porteux#5). $1 — root of the installation or of the ISO
+_ub_refuse_grub() {
+    [[ -d "$1/boot/porteux" ]] || return 0
+    echo "ERR: PorteuX 3.0 and later keep the kernel in boot/porteux and start with GRUB." >&2
+    echo "     --upgrade-base cannot update those files yet, and a new base with the old" >&2
+    echo "     kernel does not start. Nothing has been changed." >&2
+    exit 1
+}
+
 upgrade_base() {
     [[ $(id -u) -eq 0 ]] || { echo "ERR: --upgrade-base needs root (writes base modules + boot files)" >&2; exit 1; }
     trap _ub_cleanup EXIT
@@ -295,6 +305,8 @@ EOF
     local porteux_root media
     porteux_root="$(cd "${BASE_MODULES_DIR}/.." && pwd)"   # e.g. /mnt/sdb1/porteux
     media="$(cd "${porteux_root}/.." && pwd)"               # e.g. /mnt/sdb1
+
+    _ub_refuse_grub "${media}"
 
     # Detect the installed desktop variant from the 003-<desktop> base module so
     # we fetch the matching ISO (kde/xfce/lxqt/cinnamon/mate/gnome/lxde/cosmic).
@@ -364,14 +376,7 @@ EOF
         mount -o loop,ro "${iso_file}" "${_iso_mnt}"
     fi
 
-    # A new base with the old kernel does not start, and only boot/syslinux is updated
-    # below (porteux#5)
-    if [[ -d "${_iso_mnt}/boot/porteux" || -d "${media}/boot/porteux" ]]; then
-        echo "ERR: PorteuX 3.0 and later keep the kernel in boot/porteux and start with GRUB." >&2
-        echo "     --upgrade-base cannot update those files yet, and a new base with the old" >&2
-        echo "     kernel does not start. Nothing has been changed." >&2
-        exit 1
-    fi
+    _ub_refuse_grub "${_iso_mnt}"
 
     # ISO layout: the release's base modules are in /porteux/base (older ISOs
     # shipped them in /porteux/modules — accept both).

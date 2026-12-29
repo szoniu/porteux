@@ -265,7 +265,8 @@ checkpoint_validate() {
         iso_download|iso_verify)
             # The ISO is removed once it is extracted
             if checkpoint_reached iso_extract && checkpoint_validate iso_extract; then return 0; fi
-            ls "${MOUNTPOINT}"/tmp/porteux-*.iso &>/dev/null 2>&1 ;;
+            # The very file: another desktop or a newer release has another name
+            [[ -n "${ISO_URL:-}" && -f "${MOUNTPOINT}/tmp/$(basename "${ISO_URL}")" ]] ;;
         kernel)
             ls "${MOUNTPOINT}/boot/syslinux/vmlinuz" &>/dev/null 2>&1 ;;
         *)

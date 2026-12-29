@@ -49,7 +49,7 @@ Installation aborted. No changes were made to any disk."
         msg+="Boot mode: UEFI\n"
     else
         msg+="Boot mode: BIOS (Legacy)\n"
-        warnings+=("BIOS boot detected — syslinux will be used")
+        warnings+=("BIOS boot detected — only PorteuX 2.9 and older can be installed this way")
     fi
 
     # Network check

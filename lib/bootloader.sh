@@ -73,8 +73,15 @@ _bootloader_install_efi() {
     # for /boot/porteux/initrd.zst on any readable device — give it the ESP.
     if [[ -d "${target}/boot/grub" ]]; then
         mkdir -p "${esp}/boot"
-        try "Copying GRUB config, kernel and initrd to ESP" \
-            cp -rL "${target}/boot/grub" "${target}/boot/porteux" "${esp}/boot/"
+        local -a boot_dirs=("${target}/boot/porteux")
+        # The loader reads boot/porteux/porteux.cfg; grub.cfg is there for Ventoy. On a
+        # shared ESP it can be the menu of another system.
+        if [[ ! -e "${esp}/boot/grub/grub.cfg" ]] || _is_porteux_grub_cfg "${esp}/boot/grub/grub.cfg"; then
+            boot_dirs+=("${target}/boot/grub")
+        else
+            ewarn "boot/grub/grub.cfg on the ESP belongs to another system — left alone"
+        fi
+        try "Copying kernel, initrd and boot config to ESP" cp -rL "${boot_dirs[@]}" "${esp}/boot/"
     fi
 
     # Apply persistence + default boot mode + UMPC quirks to the cfg the firmware
@@ -173,14 +180,21 @@ _bootloader_install_bios() {
     fi
 }
 
+# _is_porteux_grub_cfg — is every entry of this grub.cfg one of PorteuX?
+_is_porteux_grub_cfg() {
+    grep -E '^[[:space:]]*linux[[:space:]]+/boot/porteux/' "$1" >/dev/null 2>&1 &&
+        ! grep -E '^[[:space:]]*(linux|linuxefi|chainloader)[[:space:]]' "$1" | grep -v '/boot/porteux/' >/dev/null
+}
+
 # _apply_boot_config — The choices of the wizard in every boot config under $1
 #
-# PorteuX 3.0 boots with GRUB from boot/grub/grub.cfg and keeps a porteux.cfg next to
-# the kernel in boot/porteux. Older releases have only boot/syslinux.
+# The GRUB of PorteuX 3.0 reads boot/porteux/porteux.cfg next to the kernel; the ISO has
+# a boot/grub/grub.cfg too, for Ventoy. Older releases have only boot/syslinux.
 _apply_boot_config() {
     local cfg found=0
     for cfg in "$1/boot/grub/grub.cfg" "$1/boot/porteux/porteux.cfg" "$1/boot/syslinux/porteux.cfg"; do
         [[ -f "${cfg}" ]] || continue
+        if [[ "${cfg}" == */grub.cfg ]] && ! _is_porteux_grub_cfg "${cfg}"; then continue; fi
         _rewrite_boot_config "${cfg}"; found=1
     done
     if [[ ${found} -eq 0 ]]; then ewarn "No boot config under $1/boot — persistence and boot mode not applied"; fi
@@ -232,6 +246,8 @@ _rewrite_boot_config() {
     # pre-seeded user/system config and any unsaved changes. (FAT32 ESP/root would
     # need a .dat container instead — folder mode requires a Linux filesystem.)
     local changes_param="changes=/${PORTEUX_PERSISTENCE_DIR}"
+    # A folder on FAT32 cannot hold the changes: what upstream has stays (porteux#5)
+    if [[ "${FILESYSTEM:-}" == "fat32" ]]; then changes_param="changes=EXIT:/${PORTEUX_PERSISTENCE_DIR}"; fi
     # PorteuX rc.4 reads the `login=` cheatcode and rewrites
     # /etc/lightdm/lightdm.conf's autologin-user accordingly. This is the
     # native LightDM autologin path on PorteuX — drop-ins in lightdm.conf.d
@@ -259,7 +275,10 @@ _rewrite_boot_config() {
     {
         line=$0; head=""
         if (toupper($1)=="LABEL") { curlabel=$2 }
-        if ($1=="menuentry") { split(line, q, "\""); curlabel=(q[2] in label) ? label[q[2]] : q[2] }
+        if ($1=="menuentry") {
+            title=line; sub(/^[^"\047]*["\047]/, "", title); sub(/["\047].*/, "", title)
+            curlabel=(title in label) ? label[title] : title
+        }
         if (toupper($1)=="APPEND") { head="APPEND"; at=index(line,$1)+length($1) }
         # linux <kernel> <arguments>
         if ($1=="linux") { at=index(line,$2)+length($2); head=substr(line, 1, at-1) }
@@ -290,7 +309,7 @@ _rewrite_boot_config() {
             line=head rest
         }
         # GRUB takes the default before the entries, syslinux right after the first line
-        if (!grub) { print line; if (NR==1) { print "DEFAULT " deflabel } }
+        if (!grub) { print line; if (!default_done) { print "DEFAULT " deflabel; default_done=1 } }
         else { if (!default_done) { print "set default=\"" deftitle "\""; default_done=1 }; print line }
     }
     ' "${cfg}" > "${tmp}"

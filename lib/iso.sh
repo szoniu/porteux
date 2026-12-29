@@ -159,10 +159,12 @@ iso_download() {
 # _release_asset_sha256 — Checksum of the file at URL $1, from the release metadata
 # Prints nothing when there is none.
 _release_asset_sha256() {
+    # A mirror has no sums there, and asking takes minutes without a network
+    [[ "$1" == https://github.com/porteux/* ]] || return 0
     # Loads the metadata when this run has not needed it yet
     if [[ -z "${_PORTEUX_RELEASE_JSON:-}" ]]; then porteux_resolve_asset_url "." >/dev/null || true; fi
     grep -oE '"(digest|browser_download_url)": *("[^"]*"|null)' <<< "${_PORTEUX_RELEASE_JSON:-}" \
-        | awk -v url="\"$1\"" '/^"digest"/ { sum=$0 } /^"browser/ && index($0, url) { print sum; exit }' \
+        | awk -v url="\"$1\"" '/^"digest"/ { sum=$0 } /^"browser/ { if (index($0, url)) { print sum; exit }; sum="" }' \
         | sed -n 's/.*"sha256:\([0-9a-f]\{64\}\)"$/\1/p' || true
 }
 
