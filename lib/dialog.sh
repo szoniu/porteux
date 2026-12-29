@@ -231,7 +231,7 @@ _GUM_PHANTOM_ESC_MS=150
 
 # With echo off (set in _setup_gum_theme), responses don't display on screen,
 # but they still sit in the input buffer — this function removes them.
-_gum_drain_tty() {
+_gum_drain_tty() (
     # Flush pending terminal responses (CPR, OSC 11) from /dev/tty input buffer.
     # gum/bubbletea sends cursor position queries; responses linger in the buffer
     # and get picked up by the next gum command as phantom keystrokes/pre-fill text.
@@ -243,7 +243,7 @@ _gum_drain_tty() {
         dd if=/dev/tty of=/dev/null bs=4096 count=100 iflag=nonblock 2>/dev/null || true
     done
     while read -t 0.1 -rsn 1 _ </dev/tty 2>/dev/null; do :; done
-}
+)
 
 # An answer given sooner than this (ms) after gum had started was not an answer to
 # what the window says: nobody reads that fast.
@@ -300,6 +300,17 @@ _gum_ask() {
     return "${rc}"
 }
 
+# _gum_read_key [characters] [seconds] — Print the key pressed, nothing for Enter
+#
+# In a subshell, always called as $( ): on Ctrl-C bash puts back the terminal that
+# `read -s` has found, and in the main shell it does so after the exit trap. The
+# terminal was left without echo then. The same goes for _gum_drain_tty.
+_gum_read_key() {
+    local key=""
+    IFS= read -rsn"${1:-1}" ${2:+-t "$2"} key </dev/tty 2>/dev/null || true
+    printf '%s' "${key}"
+}
+
 # Backtitle bar at top of screen — matches dialog's backtitle
 _gum_backtitle() {
     gum style --foreground 6 --bold --width "${DIALOG_WIDTH}" \
@@ -349,11 +360,11 @@ dialog_msgbox() {
         # Read keypress, filtering out terminal escape responses (OSC 11, CPR)
         while true; do
             local _key=""
-            read -rsn1 _key </dev/tty
+            _key=$(_gum_read_key)
             if [[ "${_key}" == $'\e' ]]; then
                 # Check if more bytes follow (= escape sequence, not standalone ESC)
                 local _seq=""
-                read -rsn20 -t 0.05 _seq </dev/tty 2>/dev/null || true
+                _seq=$(_gum_read_key 20 0.05)
                 if [[ -z "${_seq}" ]]; then
                     # Standalone ESC — user pressed ESC
                     return 1
@@ -391,7 +402,7 @@ dialog_yesno() {
             local _key=""
             while true; do
                 printf '  [Y]es / [N]o: ' >/dev/tty
-                read -rsn1 _key </dev/tty
+                _key=$(_gum_read_key)
                 echo "" >/dev/tty
                 case "${_key}" in
                     [Yy]) stty -echo </dev/tty 2>/dev/null || true; return 0 ;;
