@@ -74,7 +74,7 @@ _adopt_mounted_progress() {
     fi
     # A finished system mounted there is not progress, and checkpoints from before the
     # disks phase are none either
-    if [[ -e "${dir}/finalize" ]]; then return 1; fi
+    if _is_finished "${MOUNTPOINT}"; then return 1; fi
     local plain="${CHECKPOINT_DIR}"
     CHECKPOINT_DIR="${dir}"
     if ! _past_disks_phase; then CHECKPOINT_DIR="${plain}"; return 1; fi
@@ -142,6 +142,8 @@ screen_progress() {
         maybe_exec "after_${phase_name}"
 
         checkpoint_set "${phase_name}"
+        # Only now: `finalize` says that this system is finished. The config carries hashes.
+        if [[ "${phase_name}" == "finalize" ]]; then remove_config_copies "${MOUNTPOINT}"; fi
         # Not before the checkpoint: writing 2 GB to a slow disk takes minutes, and a
         # crash in between left neither the ISO nor a word that it was extracted
         if [[ "${phase_name}" == "iso_extract" ]]; then iso_cleanup; fi
@@ -190,9 +192,13 @@ _execute_phase() {
                 ewarn "Resuming: keeping the partitions of ${TARGET_DISK:-?}, only mounting them"
             else
                 einfo "Executing disk plan..."
+                # After preflight: only now are all the tools for looking there
+                _refuse_used_root
+                _confirm_over_finished
                 disk_execute_plan
             fi
             mount_filesystems
+            if [[ "${_KEEP_DISK}" != "1" ]]; then _refuse_used_root mounted; fi
             # Target jest zamontowany — od teraz log leży na dysku, nie na
             # tmpfs live ISO, więc przetrwa reboot i resume.
             log_relocate_to_target
@@ -264,6 +270,108 @@ _derive_esp_partition() {
     return 0
 }
 
+# _is_finished — does the root directory $1 hold a system this installer has finished?
+_is_finished() {
+    [[ -e "$1${CHECKPOINT_DIR_SUFFIX}/finalize" ]]
+}
+
+# _first_file — Is there anything in the root directory $1 to install over? Prints one file
+#
+# Any file, also in the subvolumes of a btrfs: Fedora keeps its system in `root`, openSUSE
+# in .snapshots. Empty directories are mount points somebody has made. Left out: what is
+# mounted below (the ESP, a /home to be kept), the subvolumes of our layout other than
+# the root (kept on purpose), and what other systems write to every disk they see.
+_first_file() {
+    local root="$1" name mnt
+    local -a skip=("${root}/lost+found" "${root}/System Volume Information" "${root}/\$RECYCLE.BIN" "${root}/.fseventsd" "${root}/.Spotlight-V100" "${root}/.Trashes")
+    local -a layout=() args=()
+    IFS=':' read -ra layout <<< "${BTRFS_SUBVOLUMES:-}"
+    for name in "${layout[@]}"; do
+        if [[ "${name}" == @?* ]]; then skip+=("${root}/${name}"); fi
+    done
+    while read -r _ mnt _; do
+        if [[ "${mnt}" == "${root}"/* ]]; then skip+=("${mnt}"); fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    for name in "${skip[@]}"; do args+=(-path "${name}" -prune -o); done
+    find "${root}" "${args[@]}" ! -type d -print 2>/dev/null | head -1 | sed "s|^${root}/||" || true
+}
+
+# _refuse_used_root — The manual scheme does not install over a system
+#
+# It formats nothing: the phases would run over the system that is there, or the rest of
+# an interrupted one would be finished with new settings. Asked twice, before anything is
+# done and, with "mounted", again afterwards: into a closed encrypted partition nobody can
+# look before it is opened.
+_refuse_used_root() {
+    [[ "${PARTITION_SCHEME:-auto}" == "manual" && -n "${ROOT_PARTITION:-}" && "${DRY_RUN:-0}" != "1" ]] || return 0
+    local file
+    if [[ "${1:-}" == "mounted" ]]; then
+        file=$(_first_file "${MOUNTPOINT}")
+    else
+        file=$(with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _first_file) || file=""
+    fi
+    [[ -n "${file}" ]] || return 0
+    die "${ROOT_PARTITION} holds a system or other files (${file}), and manual partitioning does not format it. Nothing was changed. To go on with an interrupted installation, run ./install.sh --resume. To install over it, format the partition first."
+}
+
+# _finished_systems — What is on the target of this installation, one per line
+#
+# Only what cannot be ruled out: a finished system, a closed container, a root that
+# cannot be mounted, or a disk that cannot be looked at. A dual boot into free space
+# erases nothing, but over a finished system it would install a second one.
+_finished_systems() {
+    local target part fstype list rc free_space=0
+    case "${PARTITION_SCHEME:-auto}" in
+        auto)      target="${TARGET_DISK:-}" ;;
+        dual-boot) target="${ROOT_PARTITION:-${TARGET_DISK:-}}"
+                   if [[ -z "${ROOT_PARTITION:-}" ]]; then free_space=1; fi ;;
+        *)         target="" ;;
+    esac
+    [[ -n "${target}" ]] || return 0
+    if ! list=$(lsblk -nrpo NAME,FSTYPE "${target}" 2>/dev/null) || [[ -z "${list}" ]]; then
+        echo "${target}: cannot be looked at"
+        return 0
+    fi
+    while read -r part fstype; do
+        rc=0
+        case "${fstype}" in
+            ""|swap) continue ;;
+            # One active volume says nothing about the others in the group
+            LVM2_member) rc=33 ;;
+            crypto_LUKS|*_member)
+                # Open, it has a child in this list
+                if [[ "$(lsblk -nrpo NAME "${part}" 2>/dev/null | wc -l)" -gt 1 ]]; then continue; fi
+                rc=33 ;;
+            *) with_installed_root "${part}" "${fstype}" _is_finished || rc=$? ;;
+        esac
+        if [[ ${rc} -eq 0 ]]; then echo "${part}: a finished system"; continue; fi
+        # The neighbours of a dual boot are no surprise
+        if [[ ${free_space} -eq 1 ]]; then continue; fi
+        case "${rc} ${fstype}" in
+            33*) echo "${part}: ${fstype}, a system in it cannot be seen" ;;
+            "32 ext"[234]|"32 xfs"|"32 btrfs"|"32 f2fs") echo "${part}: cannot be mounted to look at it" ;;
+        esac
+    done <<< "${list}"
+}
+
+# _confirm_over_finished — --install erases a finished system only after ERASE
+#
+# In the wizard the disk was chosen and ERASE typed. --install asks nothing, and at the end
+# of an installation the target is unmounted before the last window: a connection lost there
+# and the command repeated used to format the system that had just been installed.
+_confirm_over_finished() {
+    [[ "${MODE:-}" == "install" && "${DRY_RUN:-0}" != "1" ]] || return 0
+    local found answer=""
+    found=$(_finished_systems)
+    [[ -n "${found}" ]] || return 0
+    if [[ "${NON_INTERACTIVE:-0}" != "1" ]]; then
+        answer=$(dialog_inputbox "Finished System Found" \
+            "On the target of this installation there is:\n\n${found}\n\nIf the installation has just ended, the system is ready: leave this empty and reboot.\n\nType ERASE to install all the same:") || answer=""
+    fi
+    if [[ "${answer}" == "ERASE" ]]; then return 0; fi
+    die "The target of this configuration holds a finished system, or one cannot be ruled out: ${found//$'\n'/; }. Nothing was changed. If the installation has just ended, the system is ready: reboot. To install all the same, run the installer without --non-interactive and type ERASE."
+}
+
 # _detect_and_handle_resume — Check for previous progress and ask user
 # Returns 0 if resuming, 1 if starting fresh
 _detect_and_handle_resume() {
@@ -297,6 +405,7 @@ _detect_and_handle_resume() {
             fi
             _KEEP_DISK=1
         fi
+        _validate_and_clean_checkpoints
         return 0
     fi
 
@@ -305,8 +414,21 @@ _detect_and_handle_resume() {
     if [[ "${MODE:-}" == "resume" ]]; then
         die "Nothing was changed. To install from scratch, run ./install.sh"
     fi
+    # Without the checkpoints nothing would say whose files these are
+    _refuse_used_root
     checkpoint_clear
     return 1
+}
+
+# _validate_and_clean_checkpoints — Forget the phases whose result is not there
+_validate_and_clean_checkpoints() {
+    local cp_name
+    for cp_name in "${CHECKPOINTS[@]}"; do
+        if checkpoint_reached "${cp_name}" && ! checkpoint_validate "${cp_name}"; then
+            ewarn "Checkpoint '${cp_name}' failed validation — will re-run"
+            rm -f "${CHECKPOINT_DIR}/${cp_name}"
+        fi
+    done
 }
 
 # _show_phase_status — Show progress bar/info

@@ -341,6 +341,46 @@ disk_plan_dualboot() {
 
 # --- Phase 2: Execution ---
 
+# _live_system_on — Does the running system read its files from disk $1?
+#
+# Its modules lie in loop devices, and the files behind those on the disk itself or in an
+# ISO there (from=). With changes= the writable layer is a folder on the disk, also when
+# the modules were copied to RAM.
+_live_system_on() {
+    local f file="" dev mnt
+    local -a files=()
+    for f in "${SYSFS:-/sys}"/block/loop*/loop/backing_file; do
+        [[ -f "${f}" ]] || continue
+        read -r file < "${f}" || true
+        # The ISO that the installer itself has downloaded and mounted
+        if [[ "${file}" == "${MOUNTPOINT}"/tmp/* ]]; then continue; fi
+        files+=("${file}")
+    done
+    for f in "${SYSFS:-/sys}"/fs/aufs/si_*/br[0-9]*; do
+        [[ -f "${f}" ]] || continue
+        read -r file < "${f}" || true
+        files+=("${file%=*}")
+    done
+    if [[ ${#files[@]} -eq 0 ]]; then return 1; fi
+    while read -r dev mnt _; do
+        [[ "${dev}" == /dev/* && "${mnt}" != "/" ]] || continue
+        for file in "${files[@]}"; do
+            [[ "${file}" == "${mnt}"/* ]] || continue
+            # By the disk, not by the name: /dev/mapper, /dev/disk/by-id
+            if same_device "$(whole_disk_of "${dev}")" "$1"; then return 0; fi
+        done
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    return 1
+}
+
+# require_disk_not_live — Stop before writing to the disk this system runs from
+#
+# A PorteuX medium that finds PorteuX on a disk starts that one, not itself.
+require_disk_not_live() {
+    if ! _live_system_on "$1"; then return 0; fi
+    die "This system runs from $1: the medium has found the PorteuX that is there and started it instead of its own. Nothing was changed. Restart the medium and choose 'Copy To RAM' (or add copy2ram to the boot line), then run the installer again."
+}
+
 # cleanup_target_disk — Unmount all partitions on target disk and deactivate swap
 # Required before repartitioning (existing partitions may block sfdisk)
 cleanup_target_disk() {
@@ -350,6 +390,7 @@ cleanup_target_disk() {
         einfo "[DRY-RUN] Would cleanup ${disk}"
         return 0
     fi
+    require_disk_not_live "${disk}"
 
     einfo "Cleaning up ${disk} (unmounting partitions, deactivating swap)..."
 
@@ -362,12 +403,19 @@ cleanup_target_disk() {
 
     # Unmount all partitions on this disk (reverse order for nested mounts)
     local -a mounts
-    readarray -t mounts < <(awk -v disk="${disk}" '$1 ~ "^"disk"[p]?[0-9]" {print $2}' /proc/mounts 2>/dev/null | sort -r)
+    readarray -t mounts < <(awk -v disk="${disk}" '$1 ~ "^"disk"[p]?[0-9]" {print $2}' "${PROC_MOUNTS:-/proc/mounts}" 2>/dev/null | sort -r)
 
-    local mnt
+    local mnt dir
     for mnt in "${mounts[@]}"; do
         [[ -z "${mnt}" ]] && continue
-        umount -l "${mnt}" 2>/dev/null && einfo "Unmounted: ${mnt}" || true
+        printf -v dir '%b' "${mnt//\\/\\0}"    # a space is written as \040
+        # Not lazily: a disk that is still in use gets a new partition table all the same,
+        # and mkfs fails after that
+        if umount "${dir}" 2>/dev/null; then
+            einfo "Unmounted: ${dir}"
+        elif m="${mnt}" awk '$2 == ENVIRON["m"] { found = 1 } END { exit !found }' "${PROC_MOUNTS:-/proc/mounts}"; then
+            die "${mnt} on ${disk} is in use and cannot be unmounted. Nothing was erased. Close what uses it, or restart the medium with 'Copy To RAM', then run the installer again."
+        fi
     done
 
     # Close LUKS containers backed by this disk

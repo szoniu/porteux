@@ -267,7 +267,10 @@ preflight_checks() {
     if [[ "${DRY_RUN}" != "1" ]]; then
         is_root || die "Must run as root"
         ensure_dns
-        has_network || die "Network connectivity required (to download ISO)"
+        # With --resume the ISO and the modules may be on the disk already
+        if ! checkpoint_reached "iso_extract" || ! checkpoint_reached "optional_modules"; then
+            has_network || die "Network connectivity required (to download ISO)"
+        fi
     fi
 
     # Ensure required tools are available
@@ -291,6 +294,14 @@ preflight_checks() {
             ewarn "No time-sync tool found — a wrong clock can break HTTPS/cert checks"
             ewarn "when resolving/downloading the ISO. Set it manually if needed: date -s ..."
         fi
+    fi
+
+    # Only the wizard asks for the ISO. A config without it used to be found out
+    # after the disk had been partitioned.
+    if [[ -z "${ISO_URL:-}" ]] && ! checkpoint_reached "iso_extract"; then iso_get_url; fi
+    # It would install to the end and not start
+    if ! is_efi && [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-([0-9]+)\. && ${BASH_REMATCH[1]} -ge 3 ]]; then
+        die "This computer was started in BIOS mode, and PorteuX ${BASH_REMATCH[1]} cannot be installed that way yet (porteux#5). Nothing was changed. Start it in UEFI mode, or set ISO_URL to an ISO of PorteuX 2.9."
     fi
 
     einfo "Preflight checks passed"

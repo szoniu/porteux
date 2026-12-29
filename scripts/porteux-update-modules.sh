@@ -159,6 +159,25 @@ esac
 # /usr/local/bin. A boot label without `changes=` starts a session where none of
 # that exists. Upstream ships `changes=` on the `graphical` label only, so a boot
 # menu entry like `Copy To RAM` silently drops the overlay.
+# _data_on_fat32 — Is the installation that boot config $1 belongs to on FAT32?
+# The config lies on the data partition or on the ESP of the same disk. $2 — /porteux
+_data_on_fat32() {
+    local dev mnt type cdev="" cmnt="" disk
+    while read -r dev mnt type _; do
+        if [[ "$1" == "${mnt%/}"/* && ${#mnt} -gt ${#cmnt} ]]; then cdev="${dev}" cmnt="${mnt}"; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    [[ -n "${cdev}" ]] || return 1
+    disk="$(lsblk -no PKNAME "${cdev}" 2>/dev/null | head -n1 || true)"
+    while read -r dev mnt type _; do
+        [[ -d "${mnt%/}$2/base" ]] || continue
+        if [[ "${mnt}" != "${cmnt}" ]]; then
+            [[ -n "${disk}" && "$(lsblk -no PKNAME "${dev}" 2>/dev/null | head -n1 || true)" == "${disk}" ]] || continue
+        fi
+        if [[ "${type}" == "vfat" ]]; then return 0; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    return 1
+}
+
 fix_persistence() {
     [[ $(id -u) -eq 0 || "${ALLOW_NONROOT_FIX:-0}" == "1" ]] || { echo "ERR: --fix-persistence needs root (rewrites porteux.cfg)" >&2; exit 1; }
     local base="${PORTEUX_CHANGES_BASE:-/porteux}"
@@ -171,15 +190,21 @@ fix_persistence() {
     if [[ ${#CFG_PATHS[@]} -gt 0 ]]; then
         search=("${CFG_PATHS[@]}")
     else
-        search=(/boot/syslinux/porteux.cfg /mnt/*/boot/syslinux/porteux.cfg \
-                /mnt/*/boot/efi/boot/syslinux/porteux.cfg /boot/efi/boot/syslinux/porteux.cfg)
+        # 3.0 and later: GRUB, and a porteux.cfg next to the kernel in boot/porteux
+        local where name
+        for where in "" /mnt/* /boot/efi /mnt/*/boot/efi; do
+            for name in syslinux/porteux.cfg grub/grub.cfg porteux/porteux.cfg; do search+=("${where}/boot/${name}"); done
+        done
     fi
     for c in "${search[@]}"; do
         [[ -f "${c}" ]] || continue
-        grep -q '^[[:space:]]*APPEND' "${c}" 2>/dev/null || continue
+        # The medium it was started from is read-only and needs no repair
+        [[ ${#CFG_PATHS[@]} -gt 0 || -w "${c}" ]] || continue
+        # A grub.cfg of another system on this computer is not ours
+        grep -qE '^[[:space:]]*(APPEND|linux[[:space:]]+/boot/porteux/)' "${c}" 2>/dev/null || continue
         cfgs+=("${c}")
     done
-    [[ ${#cfgs[@]} -gt 0 ]] || { echo "ERR: no syslinux porteux.cfg found (looked in: ${search[*]}). Point at it with --cfg /mnt/<dev>/boot/syslinux/porteux.cfg" >&2; exit 1; }
+    [[ ${#cfgs[@]} -gt 0 ]] || { echo "ERR: no PorteuX boot config found (looked in: ${search[*]}). Point at it with --cfg /mnt/<dev>/boot/porteux/porteux.cfg on the ESP (3.0 and later) or --cfg /mnt/<dev>/boot/syslinux/porteux.cfg" >&2; exit 1; }
 
     echo "Boot configs to repair:"
     printf '  %s\n' "${cfgs[@]}"
@@ -195,21 +220,29 @@ fix_persistence() {
     # unset means "leave whatever login= the labels already carry".
     local login_param=""
     [[ -n "${LOGIN_USER:-}" ]] && login_param="login=${LOGIN_USER}"
+    local changes
     local rc=0
     for c in "${cfgs[@]}"; do
+        # A folder on FAT32 cannot hold the changes: the installer leaves EXIT: there
+        changes="changes=${base}"
+        if _data_on_fat32 "${c}" "${base}"; then changes="changes=EXIT:${base}"; fi
         # cp -f, never cp -a: the ESP copy lives on FAT32, where --preserve=all
         # fails with "Operation not permitted".
         if ! cp -f "${c}" "${c}.bak-$(date +%Y%m%d-%H%M%S)"; then
             echo "WARN: cannot write a backup next to ${c} — skipping it" >&2
             rc=1; continue
         fi
-        awk -v changes_param="changes=${base}" -v login_param="${login_param}" '
+        awk -v changes_param="${changes}" -v login_param="${login_param}" '
         BEGIN { curlabel="" }
         {
             line=$0
             if (toupper($1)=="LABEL") { curlabel=$2 }
-            if (toupper($1)=="APPEND") {
-                rest=substr(line, index(line,$1)+length($1))
+            if ($1=="menuentry") { curlabel=line }
+            head=""
+            if (toupper($1)=="APPEND") { head="APPEND"; at=index(line,$1)+length($1) }
+            if ($1=="linux" && $2 ~ /^\/boot\/porteux\//) { at=index(line,$2)+length($2); head=substr(line, 1, at-1) }
+            if (head != "") {
+                rest=substr(line, at)
                 gsub(/[[:space:]]+changes=[^[:space:]]+/, "", rest)
                 sub(/^changes=[^[:space:]]+[[:space:]]*/, "", rest)
                 if (login_param != "") {
@@ -221,18 +254,18 @@ fix_persistence() {
                     if (login_param != "") { rest=" " login_param rest }
                     rest=" " changes_param rest
                 }
-                line="APPEND" rest
+                line=head rest
             }
             print line
         }' "${c}" > "${c}.new" || true
         # Never install an empty or label-less result over a working boot config —
         # this is the rescue tool; producing an unbootable machine here is the one
         # failure it must not have.
-        if [[ -s "${c}.new" ]] && grep -q '^[[:space:]]*LABEL' "${c}.new"; then
+        if [[ -s "${c}.new" ]] && grep -qE '^[[:space:]]*(LABEL|menuentry)' "${c}.new"; then
             cat "${c}.new" > "${c}"
             rm -f "${c}.new"
             echo "fixed: ${c}  (backup: ${c}.bak-*)"
-            grep -nE '^(DEFAULT|LABEL|APPEND)' "${c}" | sed 's/^/    /'
+            grep -nE '^[[:space:]]*(DEFAULT|LABEL|APPEND|set default|menuentry|linux)' "${c}" | sed 's/^/    /'
         else
             rm -f "${c}.new"
             echo "ERR: rewriting ${c} produced an empty/label-less result — left unchanged" >&2
@@ -265,6 +298,16 @@ _ub_cleanup() {
     return 0
 }
 
+# A new base with the old kernel does not start, and only boot/syslinux is updated below
+# (porteux#5). $1 — root of the installation or of the ISO
+_ub_refuse_grub() {
+    [[ -d "$1/boot/porteux" ]] || return 0
+    echo "ERR: PorteuX 3.0 and later keep the kernel in boot/porteux and start with GRUB." >&2
+    echo "     --upgrade-base cannot update those files yet, and a new base with the old" >&2
+    echo "     kernel does not start. Nothing has been changed." >&2
+    exit 1
+}
+
 upgrade_base() {
     [[ $(id -u) -eq 0 ]] || { echo "ERR: --upgrade-base needs root (writes base modules + boot files)" >&2; exit 1; }
     trap _ub_cleanup EXIT
@@ -285,6 +328,8 @@ EOF
     local porteux_root media
     porteux_root="$(cd "${BASE_MODULES_DIR}/.." && pwd)"   # e.g. /mnt/sdb1/porteux
     media="$(cd "${porteux_root}/.." && pwd)"               # e.g. /mnt/sdb1
+
+    _ub_refuse_grub "${media}"
 
     # Detect the installed desktop variant from the 003-<desktop> base module so
     # we fetch the matching ISO (kde/xfce/lxqt/cinnamon/mate/gnome/lxde/cosmic).
@@ -353,6 +398,8 @@ EOF
         _iso_mnt="$(mktemp -d)"; _iso_mounted=1
         mount -o loop,ro "${iso_file}" "${_iso_mnt}"
     fi
+
+    _ub_refuse_grub "${_iso_mnt}"
 
     # ISO layout: the release's base modules are in /porteux/base (older ISOs
     # shipped them in /porteux/modules — accept both).

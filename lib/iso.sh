@@ -104,6 +104,16 @@ _iso_ensure_filename() {
     export ISO_FILENAME
 }
 
+# _iso_ensure_file — ISO_FILE: the file that iso_download has left on the target
+# With --resume that phase is skipped, and nothing else said where the file is.
+_iso_ensure_file() {
+    _iso_ensure_filename
+    ISO_FILE="${ISO_FILE:-${MOUNTPOINT}/tmp/${ISO_FILENAME}}"
+    export ISO_FILE
+    [[ "${DRY_RUN:-0}" == "1" || -f "${ISO_FILE}" ]] ||
+        die "The downloaded ISO (${ISO_FILE}) is not on the disk. Run ./install.sh --resume to download it again."
+}
+
 # iso_download — Download the PorteuX ISO
 # Expects: ISO_URL, MOUNTPOINT (derives ISO_FILENAME from ISO_URL if unset)
 iso_download() {
@@ -146,10 +156,22 @@ iso_download() {
     einfo "ISO downloaded: ${iso_path}"
 }
 
+# _release_asset_sha256 — Checksum of the file at URL $1, from the release metadata
+# Prints nothing when there is none.
+_release_asset_sha256() {
+    # A mirror has no sums there, and asking takes minutes without a network
+    [[ "$1" == https://github.com/porteux/* ]] || return 0
+    # Loads the metadata when this run has not needed it yet
+    if [[ -z "${_PORTEUX_RELEASE_JSON:-}" ]]; then porteux_resolve_asset_url "." >/dev/null || true; fi
+    grep -oE '"(digest|browser_download_url)": *("[^"]*"|null)' <<< "${_PORTEUX_RELEASE_JSON:-}" \
+        | awk -v url="\"$1\"" '/^"digest"/ { sum=$0 } /^"browser/ { if (index($0, url)) { print sum; exit }; sum="" }' \
+        | sed -n 's/.*"sha256:\([0-9a-f]\{64\}\)"$/\1/p' || true
+}
+
 # iso_verify — Verify ISO integrity (if checksum available)
 iso_verify() {
-    _iso_ensure_filename
-    local iso_path="${ISO_FILE:?ISO_FILE not set}"
+    _iso_ensure_file
+    local iso_path="${ISO_FILE}"
 
     einfo "Verifying ISO integrity..."
 
@@ -162,33 +184,26 @@ iso_verify() {
         die "ISO file not found: ${iso_path}"
     fi
 
-    # Try to download checksums
-    # Checksum lives alongside the ISO (same path prefix as iso_get_url)
-    local iso_dir
-    iso_dir=$(dirname "${ISO_URL:-}")
-    local checksum_url="${iso_dir}/sha256sum.txt"
-    local checksum_file="${iso_path}.sha256"
-
-    if curl -fsSL --max-time 10 -o "${checksum_file}" "${checksum_url}" 2>/dev/null; then
-        local expected_hash
-        expected_hash=$(grep "${ISO_FILENAME}" "${checksum_file}" | awk '{print $1}')
-        if [[ -n "${expected_hash}" ]]; then
-            local actual_hash
-            actual_hash=$(sha256sum "${iso_path}" | awk '{print $1}')
-            if [[ "${actual_hash}" == "${expected_hash}" ]]; then
-                einfo "SHA256 verification passed"
-            else
-                eerror "SHA256 mismatch!"
-                eerror "  Expected: ${expected_hash}"
-                eerror "  Actual:   ${actual_hash}"
-                return 1
-            fi
-        else
-            ewarn "Checksum not found for ${ISO_FILENAME}, skipping verification"
+    # Older releases have a sha256sum.txt next to the ISO, since 3.0 the only sum is in
+    # the list of files of the release
+    local expected_hash actual_hash
+    expected_hash=$(curl -fsSL --max-time 10 "$(dirname "${ISO_URL:-}")/sha256sum.txt" 2>/dev/null \
+        | awk -v f="${ISO_FILENAME}" 'index($0, f) { print $1; exit }') || expected_hash=""
+    [[ -n "${expected_hash}" ]] || expected_hash=$(_release_asset_sha256 "${ISO_URL:-}")
+    if [[ -n "${expected_hash}" ]]; then
+        actual_hash=$(sha256sum "${iso_path}" | awk '{print $1}')
+        if [[ "${actual_hash}" != "${expected_hash}" ]]; then
+            eerror "SHA256 mismatch!"
+            eerror "  Expected: ${expected_hash}"
+            eerror "  Actual:   ${actual_hash}"
+            # Its size may be right, and then the next run would not download it again
+            rm -f "${iso_path}"
+            eerror "The damaged file was removed. Run ./install.sh --resume to download it again."
+            return 1
         fi
-        rm -f "${checksum_file}"
+        einfo "SHA256 verification passed"
     else
-        ewarn "Could not download checksums, skipping verification"
+        ewarn "No checksum found for ${ISO_FILENAME}, skipping verification"
     fi
 
     # Basic sanity check: file size should be > 100MB
@@ -206,7 +221,8 @@ iso_verify() {
 # iso_extract — Extract ISO contents to the target partition
 # Expects: ISO_FILE, MOUNTPOINT
 iso_extract() {
-    local iso_path="${ISO_FILE:?ISO_FILE not set}"
+    _iso_ensure_file
+    local iso_path="${ISO_FILE}"
     local target="${MOUNTPOINT:?MOUNTPOINT not set}"
 
     einfo "Extracting ISO to ${target}..."
@@ -215,6 +231,8 @@ iso_extract() {
         einfo "[DRY-RUN] Would extract ${iso_path} → ${target}"
         return 0
     fi
+    # Writing over modules that are in use takes this system down
+    require_disk_not_live "$(whole_disk_of "${ROOT_PARTITION:-}")"
 
     # Create mount point for ISO
     local iso_mount
@@ -247,25 +265,4 @@ iso_extract() {
 iso_cleanup() {
     [[ "${DRY_RUN:-0}" != "1" ]] || return 0
     rm -f "${MOUNTPOINT}"/tmp/porteux-*.iso
-}
-
-# _find_iso_file — Find existing ISO file on disk (for resume)
-_find_iso_file() {
-    local search_dir="${MOUNTPOINT}/tmp"
-
-    if [[ -d "${search_dir}" ]]; then
-        local f
-        # Real PorteuX ISO filenames are lowercase: porteux-<ver>-current-<variant>-...iso
-        for f in "${search_dir}"/porteux-*.iso; do
-            if [[ -f "${f}" ]]; then
-                ISO_FILE="${f}"
-                ISO_FILENAME="$(basename "${f}")"
-                export ISO_FILE ISO_FILENAME
-                einfo "Found existing ISO: ${ISO_FILE}"
-                return 0
-            fi
-        done
-    fi
-
-    return 1
 }

@@ -42,9 +42,9 @@ lib/                    — Library modules (NEVER execute directly)
 ├── hardware.sh         — detect_cpu/gpu(multi-GPU/hybrid)/disks/esp/installed_oses, detect_asus_rog, detect_surface, detect_bluetooth/fingerprint/thunderbolt/sensors/webcam/wwan, get_hardware_summary
 ├── disk.sh             — Two-phase: disk_plan_add/add_stdin/show/auto/dualboot → cleanup_target_disk + disk_execute_plan (sfdisk), mount/unmount_filesystems, get_uuid/get_partuuid, shrink helpers
 ├── network.sh          — check_network
-├── iso.sh              — porteux_resolve_asset_url (GitHub release asset lookup), iso_get_url/download/verify/extract (_find_iso_file for resume)
+├── iso.sh              — porteux_resolve_asset_url (GitHub release asset lookup), iso_get_url/download/verify/extract (_iso_ensure_file: where the ISO is after --resume)
 ├── modules.sh          — modules_list_installed, modules_download_optional, modules_ensure_locale_support (auto-load 08-multilanguage for non-base locales), modules_verify, _download_optional_module, _download_nvidia_module
-├── bootloader.sh       — bootloader_install (_bootloader_install_efi uses the ISO's bundled EFI syslinux — NO GRUB; _bootloader_install_bios with syslinux), _update_syslinux_config (awk rewriter: DEFAULT label + persistence + UMPC, idempotent)
+├── bootloader.sh       — bootloader_install (_bootloader_install_efi uses the loader from the ISO: GRUB since 3.0, syslinux before; _bootloader_install_bios with syslinux, 2.x only), _apply_boot_config → _rewrite_boot_config (awk rewriter for grub.cfg and porteux.cfg: default entry + persistence + UMPC, idempotent)
 ├── persistence.sh      — persistence_setup (_setup_persistent_changes), persistence_get_boot_param, persistence_clean
 ├── system.sh           — system_configure (hostname/timezone/locale/keymap), system_create_users (first-boot script via rc.local), system_finalize
 ├── hooks.sh            — maybe_exec 'before_X' / 'after_X'
@@ -304,6 +304,8 @@ bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
 bash tests/test_progress.sh      # When the disk may be partitioned, and when never
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
+bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
+bash tests/test_live_system.sh   # The disk the live system runs from is not written over
 bash tests/test_gum_keys.sh      # Enter pressed before a gum window is there; terminal restored
 bash tests/test_hardware.sh      # GPU database lookups (TODO)
 bash tests/test_disk.sh          # Disk planning dry-run with sfdisk scripts (TODO)
@@ -535,14 +537,15 @@ tail -f /tmp/porteux-installer.log
 - **rc.local for automation**: PorteuX uses `/etc/rc.d/rc.local` for first-boot scripts (sysvinit)
 - **GitHub release downloads**: ISO + module URLs are RESOLVED from the `porteux/porteux` GitHub release assets (`porteux_resolve_asset_url` in `iso.sh`), never hand-constructed — filenames embed per-variant app versions and date stamps (e.g. `porteux-2.6-current-lxqt-2.3.0-x86_64.iso`, `08-multilanguage-current-20260228.xzm`). Asset URLs redirect, so curl needs `-L`.
 - **Persistence dir is split**: boot param uses `PORTEUX_PERSISTENCE_DIR` (`/porteux`); config is written to `PORTEUX_CHANGES_DIR` (`/porteux/changes`). Don't conflate them.
-- **EFI is syslinux, not GRUB**: the ISO ships `EFI/BOOT/bootx64.efi` whose `syslinux.cfg` does `INCLUDE ../../boot/syslinux/porteux.cfg`; the ESP needs BOTH `/EFI/BOOT` and `/boot/syslinux`. All boot config lives in `porteux.cfg` (single source for BIOS + EFI).
+- **A PorteuX medium starts the PorteuX it finds on a disk, not itself** (the boot script searches all devices). Reinstalling then writes to the disk the live system runs from: the partition table was replaced, mkfs failed, nothing was left. `require_disk_not_live` stops before that; from `Copy To RAM` it works.
+- **EFI is syslinux up to 2.9, GRUB since 3.0**: the 2.x ISO ships `EFI/BOOT/bootx64.efi` whose `syslinux.cfg` does `INCLUDE ../../boot/syslinux/porteux.cfg`; the ESP needs BOTH `/EFI/BOOT` and `/boot/syslinux`. All boot config lives in `porteux.cfg` (single source for BIOS + EFI). In 3.0 the GRUB inside `bootx64.efi` reads `boot/porteux/porteux.cfg` next to the kernel (`syslinux_source`), and `boot/grub/grub.cfg` is there for Ventoy; on a shared ESP it can belong to another system. `_apply_boot_config` writes to whichever of the three is there. Until 29.12.2026 the settings of the wizard reached neither: the system ran with upstream's `changes=EXIT:`, and a power cut lost everything since the start.
 - **Non-base locales need a module**: base glibc only has `C`/`en_US`. Selecting any other locale (pl_PL, de_DE, en_GB...) auto-downloads `08-multilanguage` (glibc-i18n) into the auto-loading `/porteux/modules/` (see `modules_ensure_locale_support`).
 - **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition table before/after (`sfdisk --dump`, not `lsblk`), then format. Anything other than exactly one new partition aborts (`_disk_resolve_appended_root`); there is no fallback to "the last one".
 - **FAT32 filesystem option**: PorteuX can run from FAT32 (maximum USB portability), but this limits file sizes to 4 GB
 - **`changes=` must land on EVERY persistent boot label, not just DEFAULT**: the
   overlay holds the entire installed configuration (accounts, sudoers/polkit,
   autologin, `/usr/local/bin/porteux-update-modules`). Upstream ships `changes=`
-  on `graphical` only — `copy2ram` and `text` are bare. `_update_syslinux_config`
+  on `graphical` only — `copy2ram` and `text` are bare. `_rewrite_boot_config`
   therefore strips unconditionally and re-adds `changes=`/`login=` on every label
   whose name does not match `/fresh/`. Booting a label without `changes=` looks
   like a broken install: root back at the stock `toor`, helper "command not
@@ -576,6 +579,7 @@ tail -f /tmp/porteux-installer.log
 ### Resume (`lib/resume.sh`, porteux#7)
 
 - **`--resume` never partitions or formats** (`_KEEP_DISK` in `tui/progress.sh`): it mounts or stops with a message. A missing `disks` checkpoint, a failed mount and "nothing found" are reasons to stop, not to install anew.
+- **A finished system is never overwritten silently.** `--install` looks at what it is about to erase (`_finished_systems`, also when nothing is mounted: at the end of an installation the target is unmounted before the last window) and wants ERASE typed; with `--non-interactive` it stops. A closed encrypted partition, LVM that is not active, a root that cannot be mounted and a disk that cannot be looked at count as "cannot be ruled out". A dual boot into free space asks only about a finished system. The wizard has asked already. The manual scheme formats nothing, so it does not touch a root that holds any file (`_refuse_used_root`, asked again once the partition is mounted). The mark of a finished system is a checkpoint in /tmp: a system used for a while may have lost it.
 - **Partition names in the saved config are out of date after a reboot.** `rebase_on_found_partition` recomputes them from the partition the data was found on. On the same disk the number is the identity; an ESP or swap on another disk only by UUID (`ESP_UUID`/`SWAP_UUID` in the config, PorteuX has no fstab), otherwise stop.
 - **The root partition is never guessed.** It used to be the first partition with the chosen filesystem, which can be somebody else's Linux. `_derive_esp_partition` looks for the ESP only.
 - **Checkpoints in `/tmp` on a disk do not make an interrupted installation:** finished ones (`finalize`) are skipped, and only files owned by root count. The config is data, not code: `_is_plain_config` lets through `NAME='value'` lines only.

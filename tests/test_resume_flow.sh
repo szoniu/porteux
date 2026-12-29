@@ -51,6 +51,34 @@ rc=0; out=$(bash "${SCRIPT_DIR}/install.sh" --resume --config "${T}/mine.conf" 2
 assert_eq "--resume with --config is refused" "1 mine" "${rc} $(cat "${T}/mine.conf")"
 assert_contains "…with a reason" "cannot be combined with --config" "${out}"
 
+echo "=== The ISO is known before the disk is touched ==="
+# Only the wizard asked for its address. --install with a config that names none
+# partitioned the disk and stopped at the download.
+# _preflight <ISO_URL> <checkpoints> <is the release list there>
+_preflight() {
+    rm -rf "${CHECKPOINT_DIR}"; mkdir -p "${CHECKPOINT_DIR}"; for c in $2; do touch "${CHECKPOINT_DIR}/${c}"; done
+    _installer "is_root() { :; }; ensure_dns() { :; }; has_network() { :; }; is_efi() { :; }; check_dependencies() { :; }; pgrep() { :; }
+        porteux_resolve_asset_url() { [[ $3 == yes ]] && echo https://example.org/porteux-9-current-lxqt-1-x86_64.iso; }
+        DESKTOP_VARIANT=lxqt ISO_URL='$1'; preflight_checks; echo \"ISO=\${ISO_URL}\"" | grep -o 'ISO=.*\|Could not resolve' || true
+}
+assert_eq "not in the config: looked up" "ISO=https://example.org/porteux-9-current-lxqt-1-x86_64.iso" "$(_preflight "" "" yes)"
+assert_eq "it cannot be found: stop here" "Could not resolve" "$(_preflight "" "" no)"
+assert_eq "in the config: that one" "ISO=https://example.org/mine.iso" "$(_preflight https://example.org/mine.iso "" no)"
+assert_eq "already on the disk: not needed" "ISO=" "$(_preflight "" "disks iso_extract" no)"
+rm -rf "${CHECKPOINT_DIR}"
+# _before <UEFI: true|false> <network: true|false> <ISO_URL> <checkpoints>
+_before() {
+    rm -rf "${CHECKPOINT_DIR}"; mkdir -p "${CHECKPOINT_DIR}"; for c in $4; do touch "${CHECKPOINT_DIR}/${c}"; done
+    _installer "is_root() { :; }; ensure_dns() { :; }; has_network() { $2; }; is_efi() { $1; }; check_dependencies() { :; }; pgrep() { :; }
+        DESKTOP_VARIANT=lxqt ISO_URL='$3'; preflight_checks; echo WENT-ON" | grep -o 'WENT-ON\|cannot be installed that way\|Network connectivity required' || true
+    rm -rf "${CHECKPOINT_DIR}"
+}
+assert_eq "BIOS and 3.0: stop, it would not start" "cannot be installed that way" "$(_before false true https://example.org/porteux-3.0-current-lxqt-x86_64.iso "")"
+assert_eq "BIOS and 2.9: goes on" "WENT-ON" "$(_before false true https://example.org/porteux-2.9-current-lxqt-x86_64.iso "")"
+assert_eq "UEFI and 3.0: goes on" "WENT-ON" "$(_before true true https://example.org/porteux-3.0-current-lxqt-x86_64.iso "")"
+assert_eq "no network, nothing downloaded yet: stop" "Network connectivity required" "$(_before true false https://example.org/porteux-3.0-x.iso "disks")"
+assert_eq "…everything is on the disk already: goes on" "WENT-ON" "$(_before true false https://example.org/porteux-3.0-x.iso "disks iso_extract optional_modules")"
+
 echo "=== What main does with the result of the scan ==="
 # _main <code of the scan> <found partition> [more stubs] — the real main in resume
 # mode. The disk was /dev/sda when the config was written and it is /dev/sdb now.
