@@ -35,7 +35,8 @@ lib/                    — Library modules (NEVER execute directly)
 ├── protection.sh       — Guard: checks $_PORTEUX_INSTALLER
 ├── constants.sh        — Global constants, paths, CONFIG_VARS[], CHECKPOINTS[]
 ├── logging.sh          — elog/einfo/ewarn/eerror/die/die_trace, colors, log to file
-├── utils.sh            — try (interactive recovery), checkpoint_set/reached/validate, is_root/is_efi/has_network/ensure_dns, generate_password_hash, try_resume_from_disk
+├── utils.sh            — try (interactive recovery), checkpoint_set/reached/validate, is_root/is_efi/has_network/ensure_dns, generate_password_hash, device names (whole_disk_of, same_device)
+├── resume.sh           — --resume: disk scan, partition names of this boot, disk choice in its wizard
 ├── dialog.sh           — Wrapper gum/dialog/whiptail, primitives (msgbox/yesno/menu/radiolist/checklist/gauge/infobox/inputbox/passwordbox), wizard runner (register_wizard_screens + run_wizard), bundled gum extraction
 ├── config.sh           — config_save/load/set/get/dump/diff (${VAR@Q} quoting), validate_config()
 ├── hardware.sh         — detect_cpu/gpu(multi-GPU/hybrid)/disks/esp/installed_oses, detect_asus_rog, detect_surface, detect_bluetooth/fingerprint/thunderbolt/sensors/webcam/wwan, get_hardware_summary
@@ -300,6 +301,10 @@ a BIOS-only install). The two safe routes are (a) boot the installed system with
 bash tests/test_config.sh        # Config save/load round-trip + validation
 bash tests/test_dualboot_partition.sh # Dual-boot: only the partition sfdisk created gets formatted (image file)
 bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
+bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
+bash tests/test_progress.sh      # When the disk may be partitioned, and when never
+bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
+bash tests/test_gum_keys.sh      # Enter pressed before a gum window is there; terminal restored
 bash tests/test_hardware.sh      # GPU database lookups (TODO)
 bash tests/test_disk.sh          # Disk planning dry-run with sfdisk scripts (TODO)
 bash tests/test_checkpoint.sh    # Checkpoint set/reached/clear/validate (TODO)
@@ -308,7 +313,7 @@ bash tests/test_checkpoint.sh    # Checkpoint set/reached/clear/validate (TODO)
 All unit tests use `DRY_RUN=1` and `NON_INTERACTIVE=1`. They must:
 - Export `_PORTEUX_INSTALLER=1`
 - Never require root or hardware
-- Use `_RESUME_TEST_DIR` for fake filesystems where needed
+- Stub commands (`lsblk`, `mount`, `findmnt`, `blkid`), not installer functions
 
 ### Integration tests (VM, requires root)
 
@@ -567,6 +572,18 @@ tail -f /tmp/porteux-installer.log
   `set -e` that aborts the caller. It bit `_ub_cleanup`, which runs right before
   the base-upgrade success banner — the base was swapped but the rollback
   instructions never printed. Always close such functions with `return 0`.
+
+### Resume (`lib/resume.sh`, porteux#7)
+
+- **`--resume` never partitions or formats** (`_KEEP_DISK` in `tui/progress.sh`): it mounts or stops with a message. A missing `disks` checkpoint, a failed mount and "nothing found" are reasons to stop, not to install anew.
+- **Partition names in the saved config are out of date after a reboot.** `rebase_on_found_partition` recomputes them from the partition the data was found on. On the same disk the number is the identity; an ESP or swap on another disk only by UUID (`ESP_UUID`/`SWAP_UUID` in the config, PorteuX has no fstab), otherwise stop.
+- **The root partition is never guessed.** It used to be the first partition with the chosen filesystem, which can be somebody else's Linux. `_derive_esp_partition` looks for the ESP only.
+- **Checkpoints in `/tmp` on a disk do not make an interrupted installation:** finished ones (`finalize`) are skipped, and only files owned by root count. The config is data, not code: `_is_plain_config` lets through `NAME='value'` lines only.
+- **Another disk chosen in the wizard of `--resume` is a new installation** (`resume_abandon`); the old one stays as it is.
+- **"Nothing found" may be said only after really looking everywhere:** no root, no `lsblk` or `blkid`, and a partition that cannot be mounted have messages of their own (`RESUME_PROBLEM`, code 3), because that one points to a new installation.
+- The ISO is removed only after the `iso_extract` checkpoint is on the disk (`iso_cleanup`).
+- Mounting is idempotent and stops when `MOUNTPOINT` holds the root of another disk. The exit trap unmounts only what this process has mounted (`_TARGET_MOUNTED`).
+- **`_gum_ask` is the only place that starts gum to ask something** (void#54): it switches off the translation of Enter into a line feed (`stty -icrnl`) and restores the terminal on every way out.
 
 ## How to add a new TUI screen
 

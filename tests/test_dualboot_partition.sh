@@ -23,6 +23,7 @@ export NON_INTERACTIVE=1
 source "${LIB_DIR}/constants.sh"
 source "${LIB_DIR}/logging.sh"
 source "${LIB_DIR}/utils.sh"
+source "${LIB_DIR}/resume.sh"
 source "${LIB_DIR}/dialog.sh"
 source "${LIB_DIR}/config.sh"
 source "${LIB_DIR}/disk.sh"
@@ -80,6 +81,7 @@ disk_get_partition_used_mib() { echo 1000; }
 # The kernel's view. udev re-reads the table on its own, and for a moment some
 # partitions are missing: the first list here lacks the last one.
 lsblk() {
+    if [[ "$1" == -nsrpo ]]; then echo "${TARGET_DISK} disk"; return 0; fi
     local table
     table="$("${SFDISK}" --dump "${TARGET_DISK}" \
         | awk -v i="${TARGET_DISK}" 'index($1, i) == 1 { print $1, "part" }')"
@@ -211,8 +213,8 @@ _wizard() {
         # Left over from an earlier pass over another disk
         SWAP_PARTITION=/dev/other9
         SHRINK_PARTITION=/dev/other7 SHRINK_PARTITION_FSTYPE=ntfs SHRINK_NEW_SIZE_MIB=100
-        checkpoint_reached() { [[ "$1" == "${REACHED:-}" ]]; }
-        _resume_target_has_system() { [[ -n "${HAS_SYSTEM:-}" ]]; }
+        # The disk under a partition
+        lsblk() { if [[ "$1" == -nsrpo ]]; then echo "$(_partition_to_disk "${*: -1}") disk"; fi; }
         screen_disk_select >/dev/null 2>&1 || true
         rc=0; screen_disk_select >/dev/null 2>&1 || rc=$?
         left=""
@@ -229,65 +231,23 @@ assert_eq "an existing partition confirmed with ERASE is kept" "rc=0 ROOT_PARTIT
     "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 no /dev/dysk dual-boot existing /dev/dysk2 ERASE)"
 assert_eq "dual-boot, then the whole disk: nothing left over" "rc=0" \
     "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 ERASE /dev/dysk auto ERASE)"
-_new=(/dev/dysk dual-boot new /dev/dysk dual-boot new)
-_kept="rc=0 ROOT_PARTITION=/dev/dysk5 SWAP_PARTITION=/dev/other9"
-assert_eq "--resume after the disks phase: goes on with that partition" "${_kept}" \
-    "$(RESUME_FOUND_PARTITION=/dev/dysk5 REACHED=disks _wizard "${_new[@]}")"
-assert_eq "--resume onto an installed system: goes on with that partition" "${_kept}" \
-    "$(RESUME_FOUND_PARTITION=/dev/dysk5 HAS_SYSTEM=1 _wizard "${_new[@]}")"
-assert_eq "... and does not ask to shrink anything" "${_kept}" \
-    "$(RESUME_FOUND_PARTITION=/dev/dysk5 REACHED=disks FREE=0 _wizard "${_new[@]}")"
-assert_eq "--resume, but another disk chosen: not the partition found on the old one" "rc=0" \
-    "$(RESUME_FOUND_PARTITION=/dev/other2 REACHED=disks _wizard "${_new[@]}")"
-# A run started from an installed Linux and stopped early leaves its checkpoints
-# in that system's /tmp. Finding them there does not make the partition ours.
-assert_eq "--resume, only early checkpoints: 'new' does not mean that partition" "rc=0" \
-    "$(RESUME_FOUND_PARTITION=/dev/dysk5 REACHED=preflight _wizard "${_new[@]}")"
 
 # ---------------------------------------------------------------------------
 echo "=== Disks phase: the root partition is never a guess ==="
 
-# Next to another Linux on ext4. _at_disks_phase <checkpoint reached> <mode>
+# A fresh install next to another Linux on ext4
 _at_disks_phase() {
     (
-        reached="$1" MODE="$2"
-        checkpoint_reached() { [[ "$1" == "${reached}" ]]; }
-        _resume_target_has_system() { [[ -n "${HAS_SYSTEM:-}" ]]; }
-        unset ROOT_PARTITION ESP_PARTITION; TARGET_DISK=/dev/dysk FILESYSTEM=ext4
+        MODE=install; unset ROOT_PARTITION ESP_PARTITION; TARGET_DISK=/dev/dysk FILESYSTEM=ext4 CHECKPOINT_DIR="${TEST_TMPDIR}/cp"
+        mkdir -p "${CHECKPOINT_DIR}"; touch "${CHECKPOINT_DIR}/${1}"
         lsblk() { printf '%s\n' "/dev/dysk1 vfat c12a7328-f81f-11d2-ba4b-00a0c93ec93b" "/dev/dysk2 ext4"; }
-        _detect_and_handle_resume() { :; }; _show_phase_status() { :; }; checkpoint_set() { :; }
-        _execute_phase() { :; }; maybe_exec() { :; }; dialog_msgbox() { :; }
+        _mounted_root_device() { :; }; _show_phase_status() { :; }; checkpoint_set() { :; }
+        _execute_phase() { [[ "$1" != disks ]] || echo "esp=${ESP_PARTITION:-} root=${ROOT_PARTITION:-}" >&3; }; maybe_exec() { :; }; dialog_msgbox() { :; }
         screen_progress >/dev/null 2>&1 || true
-        echo "esp=${ESP_PARTITION:-} root=${ROOT_PARTITION:-}"
-    )
+    ) 3>&1
 }
-assert_eq "fresh install: ESP is found, the other Linux is not taken as root" \
-    "esp=/dev/dysk1 root=" "$(_at_disks_phase none install)"
-assert_eq "disks phase already done: root is recovered" \
-    "esp=/dev/dysk1 root=/dev/dysk2" "$(_at_disks_phase disks install)"
-assert_eq "--resume onto an installed system: root is where it was found" \
-    "esp=/dev/dysk1 root=/dev/dysk3" "$(RESUME_FOUND_PARTITION=/dev/dysk3 HAS_SYSTEM=1 _at_disks_phase none resume)"
-assert_eq "--resume, but another disk chosen: root is not on the old one" \
-    "esp=/dev/dysk1 root=/dev/dysk2" "$(RESUME_FOUND_PARTITION=/dev/other3 _at_disks_phase disks resume)"
-assert_eq "... and never a guess when the disks phase is still ahead" \
-    "esp=/dev/dysk1 root=" "$(RESUME_FOUND_PARTITION=/dev/other3 HAS_SYSTEM=1 _at_disks_phase none resume)"
-# The probe only needs some block device to exist; mounting it is a stub.
-_any_dev="$(find /dev -type b 2>/dev/null | head -1 || true)"
-_has_system() {
-    (
-        DRY_RUN=0 TARGET_DISK="$1" RESUME_FOUND_PARTITION="${_any_dev}"; unset ROOT_PARTITION
-        mount() { mkdir -p "${!#}/porteux/modules"; }; umount() { rm -rf "${!#}/porteux"; }
-        if _resume_target_has_system; then echo yes; else echo no; fi
-    )
-}
-if [[ "${_any_dev}" =~ ^(.*[^0-9p])p?[0-9]+$ ]]; then
-    assert_eq "a system found on the selected disk is not formatted" "yes" "$(_has_system "${BASH_REMATCH[1]}")"
-    assert_eq "a system found on another disk does not stop the new install" "no" "$(_has_system /dev/other)"
-else
-    echo "  SKIP: no block device to probe"
-fi
-assert_eq "--resume, only early checkpoints: root stays unknown" \
-    "esp=/dev/dysk1 root=" "$(RESUME_FOUND_PARTITION=/dev/dysk3 _at_disks_phase preflight resume)"
+assert_eq "ESP is found, the other Linux is not taken as root" "esp=/dev/dysk1 root=" "$(_at_disks_phase preflight)"
+assert_eq "…nor with a disks checkpoint left in /tmp by another run" "esp=/dev/dysk1 root=" "$(_at_disks_phase disks)"
 
 echo ""
 echo "=== Results ==="

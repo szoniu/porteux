@@ -18,43 +18,106 @@ readonly -a INSTALL_PHASES=(
     "finalize:Finalization"
 )
 
+# 1 = the disk holds an installation being continued: mount it, never partition it
+_KEEP_DISK=0
+
+# _save_config_to_target — Persist config file to target disk for --resume recovery
+_save_config_to_target() {
+    if [[ -n "${MOUNTPOINT:-}" ]] && mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
+        # Device names change between boots, UUIDs do not
+        ROOT_UUID=$(get_uuid "${ROOT_PARTITION:-}") || ROOT_UUID=""
+        ESP_UUID=$(get_uuid "${ESP_PARTITION:-}") || ESP_UUID=""
+        SWAP_UUID=""
+        if [[ "${SWAP_TYPE:-}" == "partition" ]]; then
+            SWAP_UUID=$(get_uuid "${SWAP_PARTITION:-}") || SWAP_UUID=""
+        fi
+        export ROOT_UUID ESP_UUID SWAP_UUID
+        config_save "${MOUNTPOINT}${CONFIG_ON_TARGET}"
+    fi
+}
+
+# _past_disks_phase — did the run these checkpoints come from get to the disk?
+# Any later checkpoint proves it, also when `disks` itself is missing.
+_past_disks_phase() {
+    local cp_name
+    for cp_name in "${CHECKPOINTS[@]}"; do
+        if [[ "${cp_name}" != "preflight" ]] && checkpoint_reached "${cp_name}"; then return 0; fi
+    done
+    return 1
+}
+
+# _require_kept_disk — Stop unless the installation being continued is mounted
+#
+# Not being able to look at it is a reason to stop, never to format it. Going on
+# would also validate the checkpoints against an empty directory and drop them,
+# and then every phase would run again over a finished system.
+_require_kept_disk() {
+    [[ "${DRY_RUN:-0}" != "1" ]] || return 0
+    if same_device "$(_mounted_root_device)" "${ROOT_PARTITION:-}"; then return 0; fi
+    die "The interrupted installation on '${ROOT_PARTITION:-?}' cannot be mounted. Nothing was changed. To install from scratch, run ./install.sh"
+}
+
+# _adopt_mounted_progress — Is the root left mounted at MOUNTPOINT of THIS run?
+#
+# An earlier attempt in the same session leaves it there with its checkpoints.
+# They count only for the partition (or, before partitioning, the disk) chosen
+# now. What belongs to another disk is not asked about and not touched: the disks
+# phase unmounts it, and --resume can still find it (porteux#7).
+_adopt_mounted_progress() {
+    local mounted dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"
+    mounted=$(_mounted_root_device)
+    [[ -n "${mounted}" ]] && compgen -G "${dir}/*" >/dev/null || return 1
+    if [[ -n "${ROOT_PARTITION:-}" ]]; then
+        is_on_partition "${mounted}" "${ROOT_PARTITION}" || return 1
+    else
+        same_device "$(whole_disk_of "${mounted}")" "${TARGET_DISK:-}" || return 1
+    fi
+    # A finished system mounted there is not progress, and checkpoints from before the
+    # disks phase are none either
+    if [[ -e "${dir}/finalize" ]]; then return 1; fi
+    local plain="${CHECKPOINT_DIR}"
+    CHECKPOINT_DIR="${dir}"
+    if ! _past_disks_phase; then CHECKPOINT_DIR="${plain}"; return 1; fi
+    export CHECKPOINT_DIR
+}
+
 # screen_progress — Main installation progress screen
 screen_progress() {
     einfo "=== Starting installation ==="
 
-    # Save config to target after disk is ready
-    _save_config_to_target() {
-        if [[ -d "${MOUNTPOINT}" ]] && mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
-            local target_config="${MOUNTPOINT}/tmp/porteux-installer.conf"
-            mkdir -p "$(dirname "${target_config}")"
-            config_save "${target_config}"
-            einfo "Config saved to target for resume"
+    # --resume only ever continues; the wizard turns it into a new installation
+    # when another disk is chosen (resume_abandon).
+    _KEEP_DISK=0
+    if [[ "${MODE:-}" == "resume" ]]; then _KEEP_DISK=1; fi
+
+    # A dual-boot config written by hand may leave the ESP out. With --resume it is
+    # never guessed: the boot loader would go to another one.
+    if [[ "${_KEEP_DISK}" == "0" ]]; then _derive_esp_partition; fi
+
+    # The target is not mounted after a reboot, but its phases are skipped by their
+    # checkpoints: the remaining ones would write to the LIVE system. A disk that
+    # cannot be mounted stops the run; it is never a reason to format it.
+    if [[ "${_KEEP_DISK}" == "1" && "${DRY_RUN:-0}" != "1" ]]; then
+        if [[ -b "${ROOT_PARTITION:-}" ]]; then
+            mount_filesystems || ewarn "Early mount of ${ROOT_PARTITION} failed"
         fi
-    }
-
-    # Detect and handle resume
-    _detect_and_handle_resume
-
-    # On resume the target is unmounted, but its phases (disks, iso_*) are skipped
-    # via their checkpoints — so re-mount the existing partitions here, or the
-    # remaining phases (bootloader, system_config, users) would write to the live
-    # filesystem instead of the disk. mount_filesystems only mounts; no format.
-    _resume_derive_partitions
-    if checkpoint_reached "disks" && [[ -b "${ROOT_PARTITION:-}" ]] \
-       && ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
-        einfo "Resume: remounting target (${ROOT_PARTITION}) at ${MOUNTPOINT}..."
-        mount_filesystems
-        checkpoint_migrate_to_target
+        _require_kept_disk
     fi
 
-    # Safety guard: if the ISO was already extracted but the target isn't mounted
-    # (e.g. resume couldn't recover ROOT_PARTITION), the remaining phases would
-    # silently write to the LIVE filesystem and produce an unbootable system.
-    # Fail loudly instead of pretending to succeed.
-    if checkpoint_reached "iso_extract" && ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
-        die "Target ${MOUNTPOINT} is not mounted (could not recover ROOT_PARTITION on resume).
-Refusing to install to the live filesystem. Run a fresh install instead:
-  ./install.sh --install --config ${CONFIG_FILE}"
+    # Detect and handle resume
+    if _detect_and_handle_resume; then
+        einfo "Resuming installation..."
+        log_relocate_to_target
+        checkpoint_migrate_to_target
+        _save_config_to_target
+    else
+        einfo "Starting fresh installation"
+    fi
+
+    # Safety guard: without the target mounted the remaining phases would write to
+    # the live system and still report success.
+    if checkpoint_reached "iso_extract" && [[ "${DRY_RUN:-0}" != "1" ]] && ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
+        die "Target ${MOUNTPOINT} is not mounted. Refusing to install to the live filesystem."
     fi
 
     local phase_name phase_desc total=${#INSTALL_PHASES[@]}
@@ -66,6 +129,7 @@ Refusing to install to the live filesystem. Run a fresh install instead:
         idx=$((idx + 1))
 
         if checkpoint_reached "${phase_name}"; then
+            if [[ "${phase_name}" == "iso_extract" ]]; then iso_cleanup; fi
             einfo "[${idx}/${total}] Skipping ${phase_desc} (checkpoint)"
             continue
         fi
@@ -78,6 +142,9 @@ Refusing to install to the live filesystem. Run a fresh install instead:
         maybe_exec "after_${phase_name}"
 
         checkpoint_set "${phase_name}"
+        # Not before the checkpoint: writing 2 GB to a slow disk takes minutes, and a
+        # crash in between left neither the ISO nor a word that it was extracted
+        if [[ "${phase_name}" == "iso_extract" ]]; then iso_cleanup; fi
 
         # Save config after disk phase
         if [[ "${phase_name}" == "disks" ]]; then
@@ -118,13 +185,9 @@ _execute_phase() {
             preflight_checks
             ;;
         disks)
-            # Resume onto a disk that already holds a PorteuX install but lost
-            # its 'disks' checkpoint: repartitioning here would wipe it.
-            # Refuse the destructive plan, mount what is there, carry on.
-            if [[ "${MODE:-}" == "resume" ]] && _resume_target_has_system; then
-                ewarn "Resume: ${ROOT_PARTITION:-${RESUME_FOUND_PARTITION:-?}} already holds an"
-                ewarn "installed PorteuX system but the 'disks' checkpoint is missing."
-                ewarn "Refusing to reformat — mounting the existing system instead."
+            # A missing 'disks' checkpoint does NOT mean an empty disk
+            if [[ "${_KEEP_DISK}" == "1" ]]; then
+                ewarn "Resuming: keeping the partitions of ${TARGET_DISK:-?}, only mounting them"
             else
                 einfo "Executing disk plan..."
                 disk_execute_plan
@@ -174,77 +237,76 @@ _execute_phase() {
     esac
 }
 
-# _resume_derive_partitions — Recover ESP_PARTITION/ROOT_PARTITION on resume.
-# They're set during the disks phase, so a config saved at the end of the wizard
-# won't have them. Derive them from TARGET_DISK (which IS in the config) by
-# inspecting the existing partitions, so the target can be re-mounted.
-_resume_derive_partitions() {
-    [[ -n "${TARGET_DISK:-}" ]] || return 0
-    [[ -n "${ROOT_PARTITION:-}" && -n "${ESP_PARTITION:-}" ]] && return 0
+# _derive_esp_partition — Find the ESP of TARGET_DISK when the config names none
+#
+# Only the ESP. The root used to be guessed too, as the first partition with the
+# chosen filesystem, and that can be somebody else's Linux (porteux#7).
+_derive_esp_partition() {
+    [[ -n "${TARGET_DISK:-}" && -z "${ESP_PARTITION:-}" ]] || return 0
     command -v lsblk &>/dev/null || return 0
 
-    local fs="${FILESYSTEM:-ext4}" path fstype parttype
-
-    # ESP: prefer the EFI System partition type GUID, else first vfat partition.
+    # Prefer the EFI System partition type GUID, else the first vfat partition
+    local path fstype parttype
+    while read -r path fstype parttype; do
+        [[ -n "${path}" && "${parttype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]] || continue
+        ESP_PARTITION="${path}"; break
+    done < <(lsblk -lno PATH,FSTYPE,PARTTYPE "${TARGET_DISK}" 2>/dev/null)
     if [[ -z "${ESP_PARTITION:-}" ]]; then
-        while read -r path fstype parttype; do
-            [[ -n "${path}" && "${parttype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]] || continue
-            ESP_PARTITION="${path}"; break
-        done < <(lsblk -lno PATH,FSTYPE,PARTTYPE "${TARGET_DISK}" 2>/dev/null)
-        if [[ -z "${ESP_PARTITION:-}" ]]; then
-            ESP_PARTITION=$(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null | awk '$2=="vfat"{print $1; exit}')
-        fi
-        [[ -n "${ESP_PARTITION:-}" ]] && export ESP_PARTITION && einfo "Resume: derived ESP_PARTITION=${ESP_PARTITION}"
+        ESP_PARTITION=$(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null | awk '$2=="vfat"{print $1; exit}') || true
+    fi
+    if [[ -n "${ESP_PARTITION:-}" ]]; then
+        export ESP_PARTITION
+        einfo "ESP_PARTITION=${ESP_PARTITION}, found on ${TARGET_DISK}"
     fi
 
-    # Root: where the earlier run was found, if it is on this disk and that run got
-    # as far as formatting it.
-    if [[ -z "${ROOT_PARTITION:-}" ]] && _resume_found_on_target && \
-       { checkpoint_reached "disks" || { [[ "${MODE:-}" == "resume" ]] && _resume_target_has_system; }; }; then
-        ROOT_PARTITION="${RESUME_FOUND_PARTITION}"
-    fi
-    # Else the first partition matching the chosen filesystem, excluding the ESP.
-    # Only when the disks phase is done and will be skipped: this guess can name
-    # somebody else's Linux, and disk_plan_dualboot formats whatever
-    # ROOT_PARTITION names.
-    if [[ -z "${ROOT_PARTITION:-}" ]] && checkpoint_reached "disks"; then
-        while read -r path fstype; do
-            [[ -n "${path}" && "${path}" != "${ESP_PARTITION:-}" && "${fstype}" == "${fs}" ]] || continue
-            ROOT_PARTITION="${path}"; break
-        done < <(lsblk -lno PATH,FSTYPE "${TARGET_DISK}" 2>/dev/null)
-    fi
-    if [[ -n "${ROOT_PARTITION:-}" ]]; then
-        export ROOT_PARTITION
-        einfo "Resume: ROOT_PARTITION=${ROOT_PARTITION}"
-    fi
-
-    # Nothing to derive on an empty disk, and that is not an error: ending on
-    # the bare test above returned 1 and set -e stopped every fresh install.
+    # Nothing to find on an empty disk, and that is not an error: ending on the
+    # bare test above returned 1 and set -e stopped every fresh install.
     return 0
 }
 
-# _detect_and_handle_resume — Check for existing checkpoints and offer resume
+# _detect_and_handle_resume — Check for previous progress and ask user
+# Returns 0 if resuming, 1 if starting fresh
 _detect_and_handle_resume() {
-    local has_checkpoints=0
-    local completed=""
-    local cp_name
+    if [[ "${MODE:-}" != "resume" ]]; then
+        # Checkpoints in /tmp are from a run that did not get to the disk, so there
+        # is nothing to resume: later ones move to the disk being installed.
+        rm -rf "${CHECKPOINT_DIR}"
+        _adopt_mounted_progress || return 1
+    fi
 
+    # List completed checkpoints for display
+    local completed_list=""
+    local cp_name
     for cp_name in "${CHECKPOINTS[@]}"; do
         if checkpoint_reached "${cp_name}"; then
-            has_checkpoints=1
-            completed+="  - ${cp_name}\n"
+            completed_list+="  - ${cp_name}\n"
         fi
     done
 
-    if [[ ${has_checkpoints} -eq 1 ]]; then
-        if dialog_yesno "Resume Detected" \
-            "Found previous installation progress:\n\n${completed}\nResume from last checkpoint?"; then
-            einfo "Resuming installation..."
-        else
-            einfo "Clearing checkpoints and starting fresh..."
-            checkpoint_clear
+    local no_means="Choose 'No' to start fresh (all progress will be lost)."
+    [[ "${MODE:-}" == "resume" ]] && no_means="Choose 'No' to stop. Nothing will be changed."
+
+    # Non-interactive: default to resume
+    if [[ "${NON_INTERACTIVE:-0}" == "1" ]] || dialog_yesno "Resume Installation" \
+        "Previous installation progress detected:\n\n${completed_list}\nResume from where it left off?\n\n${no_means}"; then
+        if [[ "${MODE:-}" != "resume" ]]; then
+            # The config of this run knows the partitions only when they were given
+            # by hand; --resume reads them from the disk.
+            if ! same_device "$(_mounted_root_device)" "${ROOT_PARTITION:-}"; then
+                die "To continue it, run ./install.sh --resume - it reads what it needs from the disk. Nothing was changed."
+            fi
+            _KEEP_DISK=1
         fi
+        return 0
     fi
+
+    # A new installation goes through the wizard, where the disk is chosen and
+    # its erasure confirmed. --resume never formats anything.
+    if [[ "${MODE:-}" == "resume" ]]; then
+        die "Nothing was changed. To install from scratch, run ./install.sh"
+    fi
+    checkpoint_clear
+    return 1
 }
 
 # _show_phase_status — Show progress bar/info

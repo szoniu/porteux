@@ -383,6 +383,32 @@ cleanup_target_disk() {
     einfo "Cleanup of ${disk} complete"
 }
 
+# release_mountpoint — Unmount whatever an earlier attempt left at MOUNTPOINT
+#
+# It can come from another disk than the one chosen now. mount_filesystems takes
+# a mounted root as done, so the new system would be written to the old one
+# (porteux#7).
+release_mountpoint() {
+    if [[ "${DRY_RUN:-0}" == "1" ]] || ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then return 0; fi
+    ewarn "Unmounting $(_mounted_root_device), left at ${MOUNTPOINT} by an earlier attempt"
+    unmount_filesystems
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
+        die "${MOUNTPOINT} cannot be unmounted — nothing was changed"
+    fi
+}
+
+# _mounted_root_device — what is mounted at MOUNTPOINT (without the [/@] of btrfs)
+_mounted_root_device() {
+    local source
+    if command -v findmnt &>/dev/null; then
+        source=$(findmnt -nro SOURCE "${MOUNTPOINT}" 2>/dev/null | tail -1) || source=""
+    else
+        # A small live system may not have it, and "" would mean "not our root"
+        source=$(awk -v mp="${MOUNTPOINT}" '$2 == mp { d = $1 } END { print d }' "${PROC_MOUNTS:-/proc/mounts}" 2>/dev/null) || source=""
+    fi
+    printf '%s' "${source%%\[*}"
+}
+
 # wait_for_block_device — wait until a device node actually exists
 #
 # udev creates nodes asynchronously after partprobe, so "the partition table is
@@ -492,6 +518,10 @@ _sfdisk_ahead() {
 
 # disk_execute_plan — Execute all planned disk operations
 disk_execute_plan() {
+    # In the manual scheme the user may have mounted the root already; if it is
+    # the wrong one, mount_filesystems says so.
+    if [[ "${PARTITION_SCHEME:-auto}" != "manual" ]]; then release_mountpoint; fi
+
     if [[ ${#DISK_ACTIONS[@]} -eq 0 ]]; then
         # Generate plan based on scheme
         case "${PARTITION_SCHEME:-auto}" in
@@ -568,6 +598,9 @@ disk_execute_plan() {
 
 # --- Mount/unmount ---
 
+# 1 = the target was mounted by this process, so its exit trap may unmount it
+_TARGET_MOUNTED=0
+
 # mount_filesystems — Mount root and ESP
 mount_filesystems() {
     einfo "Mounting filesystems..."
@@ -579,19 +612,34 @@ mount_filesystems() {
 
     mkdir -p "${MOUNTPOINT}"
 
+    # Everything below takes a mounted root as done, so it has to be OUR root
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null && \
+       ! same_device "$(_mounted_root_device)" "${ROOT_PARTITION:-}"; then
+        die "${MOUNTPOINT} holds '$(_mounted_root_device)', not ${ROOT_PARTITION:-the root partition}. Unmount it and start again."
+    fi
+    # From here on the exit trap may unmount it
+    _TARGET_MOUNTED=1
+
     # btrfs included: no subvolumes on purpose. PorteuX's initrd mounts every
     # partition without subvol= and looks for /porteux/porteux.cfg at the top
     # level, so data inside a @ subvolume would install fine and never boot.
-    try "Mounting root filesystem" mount "${ROOT_PARTITION}" "${MOUNTPOINT}"
+    # Each mount is skipped when it is there already: --resume gets here twice.
+    if ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
+        try "Mounting root filesystem" mount "${ROOT_PARTITION}" "${MOUNTPOINT}"
+    fi
 
     # Mount ESP
     local esp_mount="${MOUNTPOINT}/boot/efi"
     mkdir -p "${esp_mount}"
-    try "Mounting ESP" mount "${ESP_PARTITION}" "${esp_mount}"
+    if ! mountpoint -q "${esp_mount}" 2>/dev/null; then
+        try "Mounting ESP" mount "${ESP_PARTITION}" "${esp_mount}"
+    fi
 
     # Activate swap if partition
     if [[ "${SWAP_TYPE:-}" == "partition" && -n "${SWAP_PARTITION:-}" ]]; then
-        try "Activating swap" swapon "${SWAP_PARTITION}"
+        if ! swapon --show=NAME --noheadings 2>/dev/null | grep -xF -- "${SWAP_PARTITION}" >/dev/null; then
+            try "Activating swap" swapon "${SWAP_PARTITION}"
+        fi
     fi
 
     einfo "Filesystems mounted at ${MOUNTPOINT}"
@@ -613,20 +661,25 @@ unmount_filesystems() {
 
     # Unmount in reverse order — find all mounts under MOUNTPOINT
     local -a mounts
-    readarray -t mounts < <(awk -v mp="${MOUNTPOINT}" '$2 == mp || $2 ~ "^"mp"/" {print $2}' /proc/mounts 2>/dev/null | sort -r)
+    readarray -t mounts < <(awk -v mp="${MOUNTPOINT}" '$2 == mp || $2 ~ "^"mp"/" {print $2}' "${PROC_MOUNTS:-/proc/mounts}" 2>/dev/null | sort -r)
 
     local mnt
     for mnt in "${mounts[@]}"; do
         umount -l "${mnt}" 2>/dev/null || true
     done
 
+    _TARGET_MOUNTED=0
     einfo "Filesystems unmounted"
 }
 
 # get_uuid — Get UUID of a partition
+# Only a bare UUID counts: the blkid of busybox ignores the options and prints a line
+# with the device name in it, which is different after every reboot.
 get_uuid() {
-    local partition="$1"
-    blkid -s UUID -o value "${partition}" 2>/dev/null
+    local uuid
+    uuid=$(blkid -s UUID -o value "$1" 2>/dev/null) || return 1
+    [[ "${uuid}" =~ ^[A-Za-z0-9-]+$ ]] || return 1
+    printf '%s\n' "${uuid}"
 }
 
 # get_partuuid — Get PARTUUID of a partition

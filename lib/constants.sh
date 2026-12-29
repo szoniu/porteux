@@ -11,6 +11,8 @@ readonly INSTALLER_NAME="PorteuX TUI Installer"
 : "${CHECKPOINT_DIR:=/tmp/porteux-installer-checkpoints}"
 : "${CHECKPOINT_DIR_SUFFIX:=/tmp/porteux-installer-checkpoints}"
 : "${CONFIG_FILE:=/tmp/porteux-installer.conf}"
+# The copy on the disk being installed, for --resume
+: "${CONFIG_ON_TARGET:=/tmp/porteux-installer.conf}"
 
 # PorteuX ISO URLs
 readonly PORTEUX_DOWNLOAD_BASE="https://sourceforge.net/projects/porteux/files"
@@ -124,6 +126,9 @@ readonly -a CONFIG_VARS=(
     ESP_REUSE
     ROOT_PARTITION
     SWAP_PARTITION
+    ROOT_UUID       # recorded after partitioning: whose configuration this is,
+    ESP_UUID        # and how --resume knows an ESP or swap on another disk
+    SWAP_UUID       # after the device names changed
 
     # PorteuX-specific
     DESKTOP_VARIANT

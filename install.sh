@@ -34,6 +34,7 @@ export DATA_DIR="${SCRIPT_DIR}/data"
 source "${LIB_DIR}/constants.sh"
 source "${LIB_DIR}/logging.sh"
 source "${LIB_DIR}/utils.sh"
+source "${LIB_DIR}/resume.sh"
 source "${LIB_DIR}/dialog.sh"
 source "${LIB_DIR}/config.sh"
 source "${LIB_DIR}/hardware.sh"
@@ -76,8 +77,7 @@ source "${DATA_DIR}/mirrors.sh"
 cleanup() {
     local rc=$?
 
-    # Restore terminal echo (gum backend may disable it)
-    stty echo </dev/tty 2>/dev/null || true
+    restore_terminal
 
     # Restore stderr if it was redirected to log file
     if { true >&4; } 2>/dev/null; then
@@ -85,8 +85,12 @@ cleanup() {
         exec 4>&-
     fi
 
-    # Unmount if still mounted
-    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
+    if [[ -n "${_DRY_DIR:-}" ]]; then rm -rf "${_DRY_DIR}"; fi
+    if [[ -n "${_RESUME_DIR:-}" ]]; then rm -rf "${_RESUME_DIR}"; fi
+
+    # Unmount if still mounted, but only what this process has mounted: a second
+    # `./install.sh --help` took the target away from a running installation.
+    if [[ "${_TARGET_MOUNTED:-0}" == "1" ]] && mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
         ewarn "Cleaning up mount points..."
         unmount_filesystems 2>/dev/null || true
     fi
@@ -101,8 +105,15 @@ trap cleanup EXIT
 trap 'trap - EXIT; cleanup; exit 130' INT
 trap 'trap - EXIT; cleanup; exit 143' TERM
 
+# A dry run keeps everything it would write here
+_DRY_DIR=""
+# …and --resume what it has copied off the disk. Under the usual names in /tmp such
+# a copy outlived a refused resume, and the next run took it for its own progress.
+_RESUME_DIR=""
+
 # --- Parse arguments ---
 MODE="full"
+CONFIG_GIVEN=0
 DRY_RUN=0
 FORCE=0
 NON_INTERACTIVE=0
@@ -149,6 +160,7 @@ while [[ $# -gt 0 ]]; do
                 die "--config requires a file argument"
             fi
             CONFIG_FILE="$2"
+            CONFIG_GIVEN=1
             shift 2
             ;;
         --dry-run)
@@ -175,11 +187,17 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ "${MODE}" == "resume" && ${CONFIG_GIVEN} -eq 1 ]]; then
+    # It would overwrite that file with the config it finds on the disk
+    die "--resume reads the configuration from the disk; it cannot be combined with --config"
+fi
+
 # --- Main functions ---
 
 # run_configuration_wizard — Launch all TUI screens
 run_configuration_wizard() {
     init_dialog
+    if [[ "${MODE}" == "resume" ]]; then resume_remember; fi
 
     register_wizard_screens \
         screen_welcome \
@@ -201,6 +219,13 @@ run_configuration_wizard() {
         screen_summary
 
     run_wizard
+
+    # --resume may have opened this wizard to fill in what it could not read. It
+    # goes on with the installation it found only when that partition was kept;
+    # any other choice is a new installation.
+    if [[ "${MODE}" == "resume" ]] && ! resuming_in_wizard; then
+        resume_abandon
+    fi
 
     config_save "${CONFIG_FILE}"
     einfo "Configuration complete. Saved to ${CONFIG_FILE}"
@@ -271,8 +296,33 @@ preflight_checks() {
     einfo "Preflight checks passed"
 }
 
+# _adopt_found_installation — Tie the recovered config to what was found, or stop
+_adopt_found_installation() {
+    if ! rebase_on_found_partition; then
+        die "The recovered configuration does not match the disks, so it is not safe to continue. Nothing was changed. Connect the disks the installation was started with and run --resume again, or run ./install.sh to install from scratch."
+    fi
+    refresh_detected_oses || ewarn "Could not look for other operating systems again"
+    config_save "${CONFIG_FILE}"
+}
+
 # --- Entry point ---
 main() {
+    # A dry run must not touch the checkpoints, the config or the mount point of a
+    # real installation, not even of one that was interrupted.
+    if [[ "${DRY_RUN}" == "1" ]]; then
+        _DRY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/porteux-dry-run.XXXXXX")
+        MOUNTPOINT="${_DRY_DIR}/target"
+        CHECKPOINT_DIR="${_DRY_DIR}/checkpoints"
+        # --install reads its config, --configure is run to get one
+        if [[ "${MODE}" == "full" || "${MODE}" == "resume" ]]; then CONFIG_FILE="${_DRY_DIR}/config"; fi
+    elif [[ "${MODE}" == "resume" ]]; then
+        _RESUME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume-data.XXXXXX")
+        _PLAIN_CHECKPOINT_DIR="${CHECKPOINT_DIR}" _PLAIN_CONFIG_FILE="${CONFIG_FILE}"
+        CHECKPOINT_DIR="${_RESUME_DIR}/checkpoints"
+        CONFIG_FILE="${_RESUME_DIR}/porteux-installer.conf"
+        export CHECKPOINT_DIR
+    fi
+
     init_logging
 
     einfo "========================================="
@@ -298,28 +348,42 @@ main() {
             run_post_install
             ;;
         resume)
+            # As a user every mount fails, and the answer would be "nothing found"
+            if [[ "${DRY_RUN}" != "1" ]]; then is_root || die "Must run as root"; fi
             local resume_rc=0
+            # First, because there may be more than one installation to choose from
+            init_dialog
             try_resume_from_disk || resume_rc=$?
 
-            # rc=0: config + checkpoints recovered from disk. rc=1: checkpoints
-            # found but no config on disk — fall back to an existing local config
-            # (e.g. the live /tmp config from the interrupted run) so we resume
-            # instead of discarding progress. rc=2: nothing → full install.
-            if [[ ${resume_rc} -eq 0 ]] || { [[ ${resume_rc} -eq 1 ]] && [[ -f "${CONFIG_FILE}" ]]; }; then
-                einfo "Resuming installation with config: ${CONFIG_FILE}"
-                config_load "${CONFIG_FILE}"
-                deserialize_detected_oses
-                init_dialog
-                screen_progress
-                run_post_install
-            else
-                init_dialog
-                dialog_msgbox "Resume: Nothing Found" \
-                    "No previous installation data found.\nStarting full installation."
-                run_configuration_wizard
-                screen_progress
-                run_post_install
-            fi
+            case ${resume_rc} in
+                0)
+                    # Config + checkpoints recovered
+                    config_load "${CONFIG_FILE}"
+                    _adopt_found_installation
+                    # --non-interactive never prompts
+                    [[ "${NON_INTERACTIVE:-0}" == "1" ]] || dialog_msgbox "Resume: Data Recovered" \
+                        "Found previous installation on ${RESUME_FOUND_PARTITION}.\n\nDisk: ${TARGET_DISK}\nEFI:  ${ESP_PARTITION:-?}\nHost: ${HOSTNAME:-?}" || true
+                    ;;
+                1)
+                    # Only checkpoints. PorteuX leaves nothing on the disk to work the
+                    # answers out from, so the wizard asks for them; the partitions
+                    # are those that were found.
+                    infer_config_from_partition "${RESUME_FOUND_PARTITION}" "${RESUME_FOUND_FSTYPE}" || true
+                    dialog_msgbox "Resume: Partial Recovery" \
+                        "Found checkpoints on ${RESUME_FOUND_PARTITION}, but no configuration.\n\nPlease complete the wizard and choose the same disk.\nCompleted phases will be skipped automatically." || true
+                    run_configuration_wizard
+                    ;;
+                2)
+                    # Not a reason to offer a new installation: --resume never gets
+                    # to partitioning, whatever it finds
+                    die "No interrupted installation was found on any connected disk. Nothing was changed. To install, run ./install.sh"
+                    ;;
+                3)
+                    die "${RESUME_PROBLEM} Nothing was changed. To install from scratch, run ./install.sh"
+                    ;;
+            esac
+            screen_progress
+            run_post_install
             ;;
         *)
             die "Unknown mode: ${MODE}"
