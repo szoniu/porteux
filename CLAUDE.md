@@ -583,7 +583,7 @@ tail -f /tmp/porteux-installer.log
 - **"Nothing found" may be said only after really looking everywhere:** no root, no `lsblk` or `blkid`, and a partition that cannot be mounted have messages of their own (`RESUME_PROBLEM`, code 3), because that one points to a new installation.
 - The ISO is removed only after the `iso_extract` checkpoint is on the disk (`iso_cleanup`).
 - Mounting is idempotent and stops when `MOUNTPOINT` holds the root of another disk. The exit trap unmounts only what this process has mounted (`_TARGET_MOUNTED`).
-- **`_gum_ask` is the only place that starts gum to ask something** (void#54): it switches off the translation of Enter into a line feed (`stty -icrnl`) and restores the terminal on every way out.
+- **`_gum_ask` is the only place that starts gum to ask something** (void#54): it switches off the translation of Enter into a line feed (`stty -icrnl`) and restores the terminal on every way out. A key is read in the main shell only by `_gum_read_key`, in a subshell: `read -s` interrupted by Ctrl-C puts back the terminal without echo, after the exit trap.
 
 ## How to add a new TUI screen
 

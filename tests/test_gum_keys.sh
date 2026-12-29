@@ -69,9 +69,32 @@ DIALOG
 if [[ "$(tail -1 "${SCRIPT_DIR}/install.sh")" != 'main "$@"' ]]; then
     echo "  FAIL: the last line of install.sh is not the call of main"; exit 1
 fi
-{ sed '$d' "${SCRIPT_DIR}/install.sh" | sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR='${SCRIPT_DIR}'|"
-  echo 'init_dialog; init_dialog; answer=$(dialog_menu "Test" a "First" b "Second"); echo "${answer}" > "${CASE}/answer"'
-} > "${T}/install-under-test.sh"
+# _under_test <file> <commands>
+_under_test() {
+    { sed '$d' "${SCRIPT_DIR}/install.sh" | sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR='${SCRIPT_DIR}'|"; echo "$2"; } > "${T}/$1"
+}
+# shellcheck disable=SC2016  # expanded by the script under test
+_under_test install-under-test.sh 'init_dialog; init_dialog; answer=$(dialog_menu "Test" a "First" b "Second"); echo "${answer}" > "${CASE}/answer"'
+# A message box is not run in $( ): bash itself waits for the key, in the main shell.
+# Through cat, because gum style asks a terminal for its colours and waits.
+# shellcheck disable=SC2016
+_under_test message.sh 'init_dialog; exec > >(cat); echo x > "${CASE}/starting"; dialog_msgbox "Test" "▸ read me"; echo went-on > "${CASE}/answer"'
+# Emptying the buffer reads the terminal too. It waits longer here, so that the key
+# comes while it does.
+# shellcheck disable=SC2016
+_under_test drain.sh 'init_dialog; eval "$(declare -f _gum_drain_tty | sed "s/-t 0.1/-t 8/")"
+echo x > "${CASE}/starting"; echo "▸" > /dev/tty; _gum_drain_tty; echo went-on > "${CASE}/answer"'
+# gum closes at once every time, so the plain question is asked instead. The mark the
+# later key waits for is shown by the last try.
+# shellcheck disable=SC2016
+_under_test plain.sh 'init_dialog; _GUM_PHANTOM_ESC_MS=5000
+gum() {
+    [[ "$1" == choose ]] || return 0
+    echo x >> "${CASE}/asked"
+    if [[ "$(grep -c x "${CASE}/asked")" -ge 3 ]]; then echo "▸" > /dev/tty; fi
+    return 1
+}
+echo x > "${CASE}/starting"; rc=0; dialog_yesno "Test" "Turn it on?" || rc=$?; echo "said ${rc}" > "${CASE}/answer"'
 cat > "${T}/installer.sh" <<'INSTALLER'
 #!/usr/bin/env bash
 trap : INT
@@ -80,6 +103,17 @@ rc=0; bash "$1" || rc=$?
 stty -g < /dev/tty > "${CASE}/after"
 echo "${rc}" > "${CASE}/code"
 INSTALLER
+
+# Started with SIGINT ignored, as by a CI runner or with & in a script, everything
+# below ignores it too, and Ctrl-C on the terminal does nothing. bash cannot undo
+# that. GNU timeout does, by accident; others do not. So: whatever is seen to work.
+RESET_INT=()
+for _try in "env --default-signal=INT" "perl -e \$SIG{INT}='DEFAULT';exec@ARGV"; do
+    read -ra _words <<< "${_try}"
+    if [[ -z "$( (trap '' INT; "${_words[@]}" bash -c 'kill -INT $$; echo ignored') 2>&1 )" ]]; then
+        RESET_INT=("${_words[@]}"); break
+    fi
+done
 
 # _case <name> <early key> <later key> <command...> — run the command on a terminal
 # of its own. The early key is typed after the installer has thrown away what was
@@ -105,7 +139,7 @@ _case() {
             (( n % 5 )) || printf '%b' "${later}"
         done
     } | PATH="${T}/bin:${PATH}" TERM=xterm-256color COLORFGBG="15;0" \
-        timeout 90 script -qfec "$(printf '%q ' bash "$@")" "${CASE}/screen" > /dev/null 2>&1 || true
+        timeout 90 "${RESET_INT[@]}" script -qfec "$(printf '%q ' bash "$@")" "${CASE}/screen" > /dev/null 2>&1 || true
 }
 _read() { cat "${T}/case-$1/$2" 2>/dev/null || true; }
 
@@ -119,6 +153,11 @@ _case down '' '\e[B\r' "${D}" dialog_menu "Test" a "First" b "Second" &
 _case esc '' '\e' "${D}" dialog_menu "Test" a "First" b "Second" &
 _case ctrlc '' '\003' "${D}" dialog_menu "Test" a "First" b "Second" &
 GUM_FAILS=2 _case error '' '' "${D}" dialog_menu "Test" a "First" b "Second" &
+_case message '' '\003' "${T}/installer.sh" "${T}/message.sh" &
+_case anykey '' 'x' "${T}/installer.sh" "${T}/message.sh" &
+_case drain '' '\003' "${T}/installer.sh" "${T}/drain.sh" &
+_case plain '' '\003' "${T}/installer.sh" "${T}/plain.sh" &
+_case plainno '' 'n' "${T}/installer.sh" "${T}/plain.sh" &
 GUM_HANGS=60 _case killed '\003' '' "${T}/installer.sh" "${T}/install-under-test.sh" &
 wait
 
@@ -131,13 +170,18 @@ assert_eq "input box: the default text" "0 porteux" "$(_read input code) $(_read
 assert_eq "keys pressed in the window work as before" "0 b" "$(_read down code) $(_read down answer)"
 
 echo "=== The terminal is left as it was ==="
-for c in radio yesno menu check input down esc ctrlc error killed; do
+for c in radio yesno menu check input down esc ctrlc error message anykey drain plain plainno killed; do
     assert_eq "${c}: the same state before and after" "$(_read "${c}" before)" "$(_read "${c}" after)"
     assert_eq "${c}: …which was read at all" "yes" "$([[ "$(_read "${c}" after)" == *:*:* ]] && echo yes || echo no)"
 done
 assert_eq "Esc is not an answer" "yes" "$([[ "$(_read esc code)" -gt 0 && -z "$(_read esc answer)" ]] && echo yes || echo no)"
 assert_eq "Ctrl-C in the window is not an answer" "yes" "$([[ "$(_read ctrlc code)" -gt 0 && -z "$(_read ctrlc answer)" ]] && echo yes || echo no)"
 assert_eq "a failure of gum is passed on" "2" "$(_read error code)"
+assert_eq "Ctrl-C in a message box ends the installer" "130 " "$(_read message code) $(_read message answer)"
+assert_eq "any other key goes on" "0 went-on" "$(_read anykey code) $(_read anykey answer)"
+assert_eq "Ctrl-C while the buffer is emptied ends the installer" "130 " "$(_read drain code) $(_read drain answer)"
+assert_eq "Ctrl-C in the plain question ends the installer" "130 " "$(_read plain code) $(_read plain answer)"
+assert_eq "the plain question takes an answer" "0 said 1" "$(_read plainno code) $(_read plainno answer)"
 assert_eq "Ctrl-C before the window ends the installer" "130 " "$(_read killed code) $(_read killed answer)"
 
 # Nothing was saved (no init_dialog): the least a shell needs is still put back
