@@ -163,6 +163,31 @@ assert_eq "taken from the list of files of the release" "SHA256 verification pas
 assert_eq "a damaged file is refused" "SHA256 mismatch REFUSED" "$(_verify "\"sha256:$(printf '%064d' 0)\"")"
 assert_eq "none given: a warning, not the one of the file before it" "skipping verification OK" "$(_verify null)"
 
+echo "=== Cut off between the download and the extraction ==="
+# Only iso_download said where the file is, and --resume skips it
+_after_resume() {
+    ( unset ISO_FILE ISO_FILENAME; ISO_URL=https://example.org/v9/porteux-9.iso; rm -rf "${MOUNTPOINT}"; mkdir -p "${MOUNTPOINT}/tmp"
+      if [[ "$2" == yes ]]; then echo iso > "${MOUNTPOINT}/tmp/porteux-9.iso"; fi
+      curl() { return 22; }; stat() { echo 200000000; }; mount() { echo "mount ${*: -2:1}" >&3; }; umount() { :; }; cp() { :; }; rmdir() { :; }; _release_asset_sha256() { :; }
+      "$1" ) 3>&1 >/dev/null 2>"${T}/err" || grep -o 'is not on the disk' "${T}/err" || echo "stopped: $(tail -1 "${T}/err")"
+}
+assert_eq "the file is found again: verified" "" "$(_after_resume iso_verify yes)"
+assert_eq "…and extracted" "mount ${MOUNTPOINT}/tmp/porteux-9.iso" "$(_after_resume iso_extract yes)"
+assert_eq "it is not there: stop with a reason" "is not on the disk" "$(_after_resume iso_extract no)"
+
+echo "=== What --resume checks again ==="
+source "${SCRIPT_DIR}/tui/progress.sh"
+# _kept <what is on the target> <checkpoints> — those that are left
+_kept() {
+    ( CHECKPOINT_DIR="${T}/cp"; ROOT_PARTITION=/dev/null; rm -rf "${CHECKPOINT_DIR}" "${MOUNTPOINT}"; mkdir -p "${CHECKPOINT_DIR}" "${MOUNTPOINT}/tmp"
+      for f in $1; do mkdir -p "$(dirname "${MOUNTPOINT}/${f}")"; touch "${MOUNTPOINT}/${f}"; done; for c in $2; do touch "${CHECKPOINT_DIR}/${c}"; done
+      mountpoint() { :; }; _validate_and_clean_checkpoints >/dev/null 2>&1; command ls "${CHECKPOINT_DIR}" | paste -sd' ' - )
+}
+assert_eq "network and tools always, the rest is kept" "iso_download iso_verify" "$(_kept "tmp/porteux-9.iso" "preflight iso_download iso_verify")"
+assert_eq "the ISO is gone (damaged, removed): download it" "" "$(_kept "" "preflight iso_download")"
+assert_eq "…but not when it was removed because it is extracted" "iso_download iso_extract iso_verify users" \
+    "$(_kept "porteux/base/001.xzm" "preflight iso_download iso_verify iso_extract users")"
+
 echo ""
 echo "=== Results ==="
 echo "Passed: ${PASS}"

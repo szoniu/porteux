@@ -42,7 +42,7 @@ lib/                    — Library modules (NEVER execute directly)
 ├── hardware.sh         — detect_cpu/gpu(multi-GPU/hybrid)/disks/esp/installed_oses, detect_asus_rog, detect_surface, detect_bluetooth/fingerprint/thunderbolt/sensors/webcam/wwan, get_hardware_summary
 ├── disk.sh             — Two-phase: disk_plan_add/add_stdin/show/auto/dualboot → cleanup_target_disk + disk_execute_plan (sfdisk), mount/unmount_filesystems, get_uuid/get_partuuid, shrink helpers
 ├── network.sh          — check_network
-├── iso.sh              — porteux_resolve_asset_url (GitHub release asset lookup), iso_get_url/download/verify/extract (_find_iso_file for resume)
+├── iso.sh              — porteux_resolve_asset_url (GitHub release asset lookup), iso_get_url/download/verify/extract (_iso_ensure_file: where the ISO is after --resume)
 ├── modules.sh          — modules_list_installed, modules_download_optional, modules_ensure_locale_support (auto-load 08-multilanguage for non-base locales), modules_verify, _download_optional_module, _download_nvidia_module
 ├── bootloader.sh       — bootloader_install (_bootloader_install_efi uses the loader from the ISO: GRUB since 3.0, syslinux before; _bootloader_install_bios with syslinux, 2.x only), _apply_boot_config → _rewrite_boot_config (awk rewriter for grub.cfg and porteux.cfg: default entry + persistence + UMPC, idempotent)
 ├── persistence.sh      — persistence_setup (_setup_persistent_changes), persistence_get_boot_param, persistence_clean

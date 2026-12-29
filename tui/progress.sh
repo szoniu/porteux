@@ -320,6 +320,7 @@ _detect_and_handle_resume() {
             fi
             _KEEP_DISK=1
         fi
+        _validate_and_clean_checkpoints
         return 0
     fi
 
@@ -330,6 +331,17 @@ _detect_and_handle_resume() {
     fi
     checkpoint_clear
     return 1
+}
+
+# _validate_and_clean_checkpoints — Forget the phases whose result is not there
+_validate_and_clean_checkpoints() {
+    local cp_name
+    for cp_name in "${CHECKPOINTS[@]}"; do
+        if checkpoint_reached "${cp_name}" && ! checkpoint_validate "${cp_name}"; then
+            ewarn "Checkpoint '${cp_name}' failed validation — will re-run"
+            rm -f "${CHECKPOINT_DIR}/${cp_name}"
+        fi
+    done
 }
 
 # _show_phase_status — Show progress bar/info

@@ -104,6 +104,16 @@ _iso_ensure_filename() {
     export ISO_FILENAME
 }
 
+# _iso_ensure_file — ISO_FILE: the file that iso_download has left on the target
+# With --resume that phase is skipped, and nothing else said where the file is.
+_iso_ensure_file() {
+    _iso_ensure_filename
+    ISO_FILE="${ISO_FILE:-${MOUNTPOINT}/tmp/${ISO_FILENAME}}"
+    export ISO_FILE
+    [[ "${DRY_RUN:-0}" == "1" || -f "${ISO_FILE}" ]] ||
+        die "The downloaded ISO (${ISO_FILE}) is not on the disk. Run ./install.sh --resume to download it again."
+}
+
 # iso_download — Download the PorteuX ISO
 # Expects: ISO_URL, MOUNTPOINT (derives ISO_FILENAME from ISO_URL if unset)
 iso_download() {
@@ -158,8 +168,8 @@ _release_asset_sha256() {
 
 # iso_verify — Verify ISO integrity (if checksum available)
 iso_verify() {
-    _iso_ensure_filename
-    local iso_path="${ISO_FILE:?ISO_FILE not set}"
+    _iso_ensure_file
+    local iso_path="${ISO_FILE}"
 
     einfo "Verifying ISO integrity..."
 
@@ -209,7 +219,8 @@ iso_verify() {
 # iso_extract — Extract ISO contents to the target partition
 # Expects: ISO_FILE, MOUNTPOINT
 iso_extract() {
-    local iso_path="${ISO_FILE:?ISO_FILE not set}"
+    _iso_ensure_file
+    local iso_path="${ISO_FILE}"
     local target="${MOUNTPOINT:?MOUNTPOINT not set}"
 
     einfo "Extracting ISO to ${target}..."
@@ -250,25 +261,4 @@ iso_extract() {
 iso_cleanup() {
     [[ "${DRY_RUN:-0}" != "1" ]] || return 0
     rm -f "${MOUNTPOINT}"/tmp/porteux-*.iso
-}
-
-# _find_iso_file — Find existing ISO file on disk (for resume)
-_find_iso_file() {
-    local search_dir="${MOUNTPOINT}/tmp"
-
-    if [[ -d "${search_dir}" ]]; then
-        local f
-        # Real PorteuX ISO filenames are lowercase: porteux-<ver>-current-<variant>-...iso
-        for f in "${search_dir}"/porteux-*.iso; do
-            if [[ -f "${f}" ]]; then
-                ISO_FILE="${f}"
-                ISO_FILENAME="$(basename "${f}")"
-                export ISO_FILE ISO_FILENAME
-                einfo "Found existing ISO: ${ISO_FILE}"
-                return 0
-            fi
-        done
-    fi
-
-    return 1
 }
