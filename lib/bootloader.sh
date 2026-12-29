@@ -82,14 +82,8 @@ _bootloader_install_efi() {
     # partition. Keeping both in sync matters: the on-disk copy is what a rescue
     # boot, a BIOS fallback or `--fix-persistence` inspects, and a stale copy
     # there (upstream's changes=EXIT:) reads like the install lost persistence.
-    if [[ -d "${esp}/boot/syslinux" ]]; then
-        _update_syslinux_config "${esp}/boot/syslinux"
-    else
-        ewarn "No boot/syslinux on ESP — boot config not applied"
-    fi
-    if [[ -d "${target}/boot/syslinux" && "${esp}/boot/syslinux" != "${target}/boot/syslinux" ]]; then
-        _update_syslinux_config "${target}/boot/syslinux"
-    fi
+    _apply_boot_config "${esp}"
+    _apply_boot_config "${target}"
 
     # Register a firmware boot entry (best-effort; the removable-media fallback
     # path /EFI/BOOT/bootx64.efi boots even without it).
@@ -173,14 +167,26 @@ _bootloader_install_bios() {
             ewarn "You may need to install syslinux manually"
         fi
 
-        # Update syslinux config for persistence
-        _update_syslinux_config "${target}/boot/syslinux"
+        _apply_boot_config "${target}"
     else
         ewarn "No syslinux directory found in ISO — bootloader may need manual setup"
     fi
 }
 
-# _update_syslinux_config — Apply persistence, default boot mode, and UMPC panel
+# _apply_boot_config — The choices of the wizard in every boot config under $1
+#
+# PorteuX 3.0 boots with GRUB from boot/grub/grub.cfg and keeps a porteux.cfg next to
+# the kernel in boot/porteux. Older releases have only boot/syslinux.
+_apply_boot_config() {
+    local cfg found=0
+    for cfg in "$1/boot/grub/grub.cfg" "$1/boot/porteux/porteux.cfg" "$1/boot/syslinux/porteux.cfg"; do
+        [[ -f "${cfg}" ]] || continue
+        _rewrite_boot_config "${cfg}"; found=1
+    done
+    if [[ ${found} -eq 0 ]]; then ewarn "No boot config under $1/boot — persistence and boot mode not applied"; fi
+}
+
+# _rewrite_boot_config — Apply persistence, default boot mode, and UMPC panel
 # rotation to PorteuX's syslinux config (porteux.cfg) in one awk pass.
 #
 # Grounded in the real upstream porteux.cfg (verified against
@@ -206,20 +212,9 @@ _bootloader_install_bios() {
 # user follows the documented base-upgrade route: pick `Copy To RAM` from the
 # boot menu to free the on-disk modules. The `fresh` labels are the deliberate
 # exception — `baseonly norootcopy` means "stateless by design".
-_update_syslinux_config() {
-    local syslinux_dir="$1"
-
-    local cfg=""
-    if [[ -f "${syslinux_dir}/porteux.cfg" ]]; then
-        cfg="${syslinux_dir}/porteux.cfg"
-    elif [[ -f "${syslinux_dir}/syslinux.cfg" ]]; then
-        cfg="${syslinux_dir}/syslinux.cfg"
-    else
-        ewarn "No syslinux config file found in ${syslinux_dir}"
-        return 0
-    fi
-
-    einfo "Updating syslinux configuration: $(basename "${cfg}")"
+_rewrite_boot_config() {
+    local cfg="$1"
+    einfo "Updating boot configuration: ${cfg}"
 
     # Map BOOT_MODE to a label that actually exists in porteux.cfg.
     local deflabel
@@ -246,19 +241,30 @@ _update_syslinux_config() {
     local umpc_cmdline
     umpc_cmdline="$(_umpc_kernel_cmdline)"
 
-    local tmp
+    local tmp grub=0
+    if [[ "${cfg##*/}" == "grub.cfg" ]]; then grub=1; fi
     tmp="$(mktemp "${cfg}.XXXXXX")"
     awk -v deflabel="${deflabel}" -v persist="${persist}" \
         -v changes_param="${changes_param}" -v umpc="${umpc_cmdline}" \
-        -v login_param="${login_param}" '
-    BEGIN { curlabel=""; default_done=0 }
+        -v login_param="${login_param}" -v grub="${grub}" '
+    BEGIN {
+        curlabel=""; default_done=0
+        # The entries of grub.cfg (3.0 and later) under the labels of porteux.cfg
+        label["Graphics Mode"]="graphical"; label["Always Fresh"]="fresh"; label["Copy To RAM"]="copy2ram"
+        label["Text Mode"]="text"; label["Text Mode Fresh"]="text-fresh"
+        for (t in label) { if (label[t]==deflabel) { deftitle=t } }
+    }
     # Drop any pre-existing DEFAULT directive; we re-emit our own (idempotent).
-    toupper($1)=="DEFAULT" { next }
+    toupper($1)=="DEFAULT" || /^set default=/ { next }
     {
-        line=$0
+        line=$0; head=""
         if (toupper($1)=="LABEL") { curlabel=$2 }
-        if (toupper($1)=="APPEND") {
-            rest=substr(line, index(line,$1)+length($1))   # text after "APPEND"
+        if ($1=="menuentry") { split(line, q, "\""); curlabel=(q[2] in label) ? label[q[2]] : q[2] }
+        if (toupper($1)=="APPEND") { head="APPEND"; at=index(line,$1)+length($1) }
+        # linux <kernel> <arguments>
+        if ($1=="linux") { at=index(line,$2)+length($2); head=substr(line, 1, at-1) }
+        if (head != "") {
+            rest=substr(line, at)   # the arguments
             # UMPC rotation first: prepend to every APPEND unless already present.
             if (umpc != "" && rest !~ /panel_orientation=/) {
                 rest=" " umpc rest
@@ -281,18 +287,18 @@ _update_syslinux_config() {
                 if (login_param != "") { rest=" " login_param rest }
                 if (persist=="changes") { rest=" " changes_param rest }
             }
-            line="APPEND" rest
+            line=head rest
         }
-        print line
-        # Emit DEFAULT right after the first line so it sits near the top.
-        if (NR==1 && !default_done) { print "DEFAULT " deflabel; default_done=1 }
+        # GRUB takes the default before the entries, syslinux right after the first line
+        if (!grub) { print line; if (NR==1) { print "DEFAULT " deflabel } }
+        else { if (!default_done) { print "set default=\"" deftitle "\""; default_done=1 }; print line }
     }
     ' "${cfg}" > "${tmp}"
 
     if [[ -s "${tmp}" ]]; then
         cat "${tmp}" > "${cfg}"
         rm -f "${tmp}"
-        einfo "syslinux config updated (default=${deflabel}, persistence=${persist})"
+        einfo "Boot configuration updated (default=${deflabel}, persistence=${persist})"
     else
         rm -f "${tmp}"
         ewarn "Config rewrite produced empty output — leaving ${cfg} unchanged"

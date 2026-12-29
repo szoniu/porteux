@@ -165,7 +165,7 @@ _esp_files() {
             "${MOUNTPOINT}/boot/$1/porteux.cfg"
         try() { shift; "$@"; }
         _configure_efi_boot_entry() { :; }
-        _update_syslinux_config() { :; }
+        _apply_boot_config() { :; }
         _bootloader_install_efi >/dev/null 2>&1
         cd "${MOUNTPOINT}/boot/efi" && find . -type f | LC_ALL=C sort | paste -sd' ' -
     )

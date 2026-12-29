@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# tests/test_bootloader.sh — what the wizard chose reaches the file the machine boots from
+#
+# The two files are the ones from the ISO of PorteuX 3.0. Up to 2.9 the ISO had
+# boot/syslinux with a porteux.cfg of the same format.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
+export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" DATA_DIR="${SCRIPT_DIR}/data" LOG_FILE="${T}/log" DRY_RUN=0 MOUNTPOINT="${T}/mnt"
+: > "${LOG_FILE}"
+for _m in constants logging utils bootloader iso; do source "${LIB_DIR}/${_m}.sh"; done
+
+PASS=0
+FAIL=0
+assert_eq() {
+    if [[ "$2" == "$3" ]]; then echo "  PASS: $1"; (( PASS++ )) || true
+    else echo "  FAIL: $1 — expected '$2', got '$3'"; (( FAIL++ )) || true; fi
+}
+
+_grub_cfg() { cat << 'EOF'
+menuentry "Graphics Mode" {
+	linux /boot/porteux/vmlinuz changes=EXIT:/porteux kvm.enable_virt_at_load=0
+	initrd /boot/porteux/intel-ucode.img /boot/porteux/amd-ucode.img /boot/porteux/initrd.zst
+}
+
+menuentry "Always Fresh" {
+	linux /boot/porteux/vmlinuz baseonly norootcopy
+	initrd /boot/porteux/initrd.zst
+}
+
+menuentry "Copy To RAM" {
+	linux /boot/porteux/vmlinuz copy2ram kvm.enable_virt_at_load=0
+	initrd /boot/porteux/intel-ucode.img /boot/porteux/amd-ucode.img /boot/porteux/initrd.zst
+}
+
+menuentry "Text Mode" {
+	linux /boot/porteux/vmlinuz 3 kvm.enable_virt_at_load=0
+	initrd /boot/porteux/intel-ucode.img /boot/porteux/amd-ucode.img /boot/porteux/initrd.zst
+}
+
+menuentry "Text Mode Fresh" {
+	linux /boot/porteux/vmlinuz 3 baseonly norootcopy
+	initrd /boot/porteux/initrd.zst
+}
+EOF
+}
+_syslinux_cfg() { cat << 'EOF'
+TIMEOUT 30
+
+LABEL graphical
+MENU LABEL Graphics Mode
+KERNEL /boot/porteux/vmlinuz
+INITRD /boot/porteux/intel-ucode.img,/boot/porteux/amd-ucode.img,/boot/porteux/initrd.zst
+APPEND changes=EXIT:/porteux kvm.enable_virt_at_load=0
+
+LABEL fresh
+MENU LABEL Always Fresh
+KERNEL /boot/porteux/vmlinuz
+INITRD /boot/porteux/initrd.zst
+APPEND baseonly norootcopy
+
+LABEL copy2ram
+MENU LABEL Copy To RAM
+KERNEL /boot/porteux/vmlinuz
+INITRD /boot/porteux/intel-ucode.img,/boot/porteux/amd-ucode.img,/boot/porteux/initrd.zst
+APPEND copy2ram kvm.enable_virt_at_load=0
+
+LABEL text
+MENU LABEL Text Mode
+KERNEL /boot/porteux/vmlinuz
+INITRD /boot/porteux/intel-ucode.img,/boot/porteux/amd-ucode.img,/boot/porteux/initrd.zst
+APPEND 3 kvm.enable_virt_at_load=0
+
+LABEL text-fresh
+MENU LABEL Text Mode Fresh
+KERNEL /boot/porteux/vmlinuz
+INITRD /boot/porteux/initrd.zst
+APPEND 3 baseonly norootcopy
+EOF
+}
+_umpc_kernel_cmdline() { echo "${ROTATE:-}"; }
+try() { shift; "$@"; }
+_configure_efi_boot_entry() { :; }
+
+# _install <release> — the boot phase on a tree as the ISO leaves it
+_install() {
+    rm -rf "${MOUNTPOINT}"; mkdir -p "${MOUNTPOINT}/EFI/BOOT" "${MOUNTPOINT}/boot/efi"; touch "${MOUNTPOINT}/EFI/BOOT/bootx64.efi"
+    if [[ "$1" == 3 ]]; then
+        mkdir -p "${MOUNTPOINT}/boot/grub" "${MOUNTPOINT}/boot/porteux"
+        _grub_cfg > "${MOUNTPOINT}/boot/grub/grub.cfg"; _syslinux_cfg > "${MOUNTPOINT}/boot/porteux/porteux.cfg"
+    else
+        mkdir -p "${MOUNTPOINT}/boot/syslinux"; _syslinux_cfg | sed 's|/boot/porteux/|/boot/syslinux/|g' > "${MOUNTPOINT}/boot/syslinux/porteux.cfg"
+    fi
+    _bootloader_install_efi > "${T}/said" 2>&1
+}
+# _args <file> <title or label> — kernel arguments of that entry
+_args() {
+    awk -v want="$2" '/^menuentry/ { split($0, q, "\""); cur=q[2] } $1=="LABEL" { cur=$2 }
+        ($1=="linux" || $1=="APPEND") && cur==want { $1=""; sub(/^ (\/[^ ]* ?)?/, ""); print }' "$1"
+}
+G="${MOUNTPOINT}/boot/efi/boot/grub/grub.cfg"; P="${MOUNTPOINT}/boot/efi/boot/porteux/porteux.cfg"
+export USERNAME=jan PERSISTENCE_MODE=changes BOOT_MODE=normal
+
+echo "=== PorteuX 3.0: GRUB ==="
+# With changes=EXIT: everything lives in RAM until a clean shutdown. A file saved and
+# synced was gone after a power cut.
+_install 3
+assert_eq "the default entry saves to the disk all along" "changes=/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${G}" "Graphics Mode")"
+assert_eq "…so do the others" "changes=/porteux login=jan copy2ram kvm.enable_virt_at_load=0|changes=/porteux login=jan 3 kvm.enable_virt_at_load=0" \
+    "$(_args "${G}" "Copy To RAM")|$(_args "${G}" "Text Mode")"
+assert_eq "…but not the ones that start fresh by design" "baseonly norootcopy|3 baseonly norootcopy" "$(_args "${G}" "Always Fresh")|$(_args "${G}" "Text Mode Fresh")"
+assert_eq "kernel and initrd of every entry are as they were" "$(_grub_cfg | grep -c 'linux /boot/porteux/vmlinuz\|initrd /boot/porteux')" "$(grep -c 'linux /boot/porteux/vmlinuz\|initrd /boot/porteux' "${G}")"
+assert_eq "the copy on the data partition says the same" "" "$(diff "${G}" "${MOUNTPOINT}/boot/grub/grub.cfg")"
+assert_eq "porteux.cfg next to the kernel too" "changes=/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"
+assert_eq "no warning that the settings were not applied" "0" "$(grep -c 'not applied' "${T}/said" || true)"
+assert_eq "the default entry" 'set default="Graphics Mode"' "$(grep 'set default' "${G}")"
+before=$(cat "${G}"); _bootloader_install_efi > /dev/null 2>&1; _apply_boot_config "${MOUNTPOINT}/boot/efi" > /dev/null 2>&1
+assert_eq "run again: nothing piles up" "${before}" "$(cat "${G}")"
+BOOT_MODE=text; _install 3
+assert_eq "text mode chosen: it is the default" 'set default="Text Mode"' "$(grep 'set default' "${G}")"
+BOOT_MODE=fresh; _install 3
+assert_eq "fresh chosen as the default, with persistence: it gets it" "changes=/porteux login=jan baseonly norootcopy" "$(_args "${G}" "Always Fresh")"
+BOOT_MODE=normal PERSISTENCE_MODE=none; _install 3
+assert_eq "no persistence: nowhere" "0" "$(grep -c 'changes=' "${G}" || true)"
+PERSISTENCE_MODE=changes; ROTATE="fbcon=rotate:1 video=eDP-1:panel_orientation=right_side_up" _install 3
+assert_eq "a rotated screen: every entry" "5" "$(grep -c 'linux .*panel_orientation=' "${G}" || true)"
+
+echo "=== PorteuX 2.x: syslinux ==="
+_install 2; S="${MOUNTPOINT}/boot/efi/boot/syslinux/porteux.cfg"
+assert_eq "as before" "changes=/porteux login=jan kvm.enable_virt_at_load=0|DEFAULT graphical" "$(_args "${S}" graphical)|$(grep DEFAULT "${S}")"
+rm -rf "${MOUNTPOINT}/boot/efi/boot"
+assert_eq "nothing to write to: it says so" "1" "$(_apply_boot_config "${MOUNTPOINT}/boot/efi" 2>&1 | grep -c 'not applied' || true)"
+
+echo "=== porteux-update-modules --fix-persistence ==="
+# For systems that the installer left with changes=EXIT:
+F="${T}/fix/boot"; mkdir -p "${F}/grub"; _grub_cfg > "${F}/grub/grub.cfg"
+ALLOW_NONROOT_FIX=1 bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${F}/grub/grub.cfg" > "${T}/fixed" 2>&1 || true
+assert_eq "it knows grub.cfg" "changes=/porteux kvm.enable_virt_at_load=0|baseonly norootcopy" "$(_args "${F}/grub/grub.cfg" "Graphics Mode")|$(_args "${F}/grub/grub.cfg" "Always Fresh")"
+assert_eq "…and leaves a backup" "1" "$(find "${F}/grub" -name 'grub.cfg.bak-*' | wc -l | tr -d ' ')"
+_syslinux_cfg > "${F}/porteux.cfg"
+ALLOW_NONROOT_FIX=1 bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${F}/porteux.cfg" > /dev/null 2>&1 || true
+assert_eq "…and porteux.cfg as before" "changes=/porteux 3 kvm.enable_virt_at_load=0" "$(_args "${F}/porteux.cfg" text)"
+
+echo "=== porteux-update-modules --upgrade-base ==="
+# It swapped the base and left the kernel of a 3.0 installation as it was
+U="${T}/up"; mkdir -p "${U}/bin" "${U}/disk/porteux/base" "${U}/disk/boot/porteux" "${U}/iso/porteux/base" "${U}/iso/boot/porteux"
+printf '#!/bin/sh\necho 0\n' > "${U}/bin/id"; printf '#!/bin/sh\n' > "${U}/bin/losetup"; chmod +x "${U}/bin/"*
+echo old > "${U}/disk/porteux/base/003-lxqt-1.xzm"; echo new > "${U}/iso/porteux/base/003-lxqt-2.xzm"
+rc=0; out=$(PATH="${U}/bin:${PATH}" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --upgrade-base --no-esp --base-dir "${U}/disk/porteux/base" --iso "${U}/iso" 2>&1) || rc=$?
+assert_eq "3.0: refused with a reason" "1 1" "${rc} $(grep -c 'Nothing has been changed' <<< "${out}" || true)"
+assert_eq "…and the base is the old one" "003-lxqt-1.xzm" "$(cd "${U}/disk/porteux/base" && echo *)"
+
+echo "=== The checksum of the ISO ==="
+# The release has had no sha256sum.txt since 3.0: nothing was verified
+_verify() {
+    ( ISO_FILE="${T}/porteux-9.iso" ISO_FILENAME=porteux-9.iso ISO_URL=https://example.org/v9/porteux-9.iso; echo iso > "${ISO_FILE}"
+      _PORTEUX_RELEASE_JSON='[{"name": "other.iso", "digest": "sha256:'"$(echo iso | sha256sum | cut -d' ' -f1)"'", "browser_download_url": "https://example.org/v9/other.iso"},
+        {"name": "porteux-9.iso", "digest": '"$1"', "browser_download_url": "https://example.org/v9/porteux-9.iso"}]'
+      curl() { return 22; }; stat() { echo 200000000; }
+      iso_verify 2>&1 && echo OK || echo REFUSED ) | grep -o 'SHA256 verification passed\|SHA256 mismatch\|skipping verification\|^OK\|^REFUSED' | paste -sd' ' -
+}
+assert_eq "taken from the list of files of the release" "SHA256 verification passed OK" "$(_verify "\"sha256:$(echo iso | sha256sum | cut -d' ' -f1)\"")"
+assert_eq "a damaged file is refused" "SHA256 mismatch REFUSED" "$(_verify "\"sha256:$(printf '%064d' 0)\"")"
+assert_eq "none given: a warning, not the one of the file before it" "skipping verification OK" "$(_verify null)"
+
+echo ""
+echo "=== Results ==="
+echo "Passed: ${PASS}"
+echo "Failed: ${FAIL}"
+[[ ${FAIL} -eq 0 ]]

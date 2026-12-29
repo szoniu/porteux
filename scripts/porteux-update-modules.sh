@@ -171,15 +171,19 @@ fix_persistence() {
     if [[ ${#CFG_PATHS[@]} -gt 0 ]]; then
         search=("${CFG_PATHS[@]}")
     else
-        search=(/boot/syslinux/porteux.cfg /mnt/*/boot/syslinux/porteux.cfg \
-                /mnt/*/boot/efi/boot/syslinux/porteux.cfg /boot/efi/boot/syslinux/porteux.cfg)
+        # 3.0 and later: GRUB, and a porteux.cfg next to the kernel in boot/porteux
+        local where name
+        for where in "" /mnt/* /boot/efi /mnt/*/boot/efi; do
+            for name in syslinux/porteux.cfg grub/grub.cfg porteux/porteux.cfg; do search+=("${where}/boot/${name}"); done
+        done
     fi
     for c in "${search[@]}"; do
         [[ -f "${c}" ]] || continue
-        grep -q '^[[:space:]]*APPEND' "${c}" 2>/dev/null || continue
+        # A grub.cfg of another system on this computer is not ours
+        grep -qE '^[[:space:]]*(APPEND|linux[[:space:]]+/boot/porteux/)' "${c}" 2>/dev/null || continue
         cfgs+=("${c}")
     done
-    [[ ${#cfgs[@]} -gt 0 ]] || { echo "ERR: no syslinux porteux.cfg found (looked in: ${search[*]}). Point at it with --cfg /mnt/<dev>/boot/syslinux/porteux.cfg" >&2; exit 1; }
+    [[ ${#cfgs[@]} -gt 0 ]] || { echo "ERR: no PorteuX boot config found (looked in: ${search[*]}). Point at it with --cfg /mnt/<dev>/boot/grub/grub.cfg (3.0 and later) or --cfg /mnt/<dev>/boot/syslinux/porteux.cfg" >&2; exit 1; }
 
     echo "Boot configs to repair:"
     printf '  %s\n' "${cfgs[@]}"
@@ -208,8 +212,12 @@ fix_persistence() {
         {
             line=$0
             if (toupper($1)=="LABEL") { curlabel=$2 }
-            if (toupper($1)=="APPEND") {
-                rest=substr(line, index(line,$1)+length($1))
+            if ($1=="menuentry") { curlabel=line }
+            head=""
+            if (toupper($1)=="APPEND") { head="APPEND"; at=index(line,$1)+length($1) }
+            if ($1=="linux") { at=index(line,$2)+length($2); head=substr(line, 1, at-1) }
+            if (head != "") {
+                rest=substr(line, at)
                 gsub(/[[:space:]]+changes=[^[:space:]]+/, "", rest)
                 sub(/^changes=[^[:space:]]+[[:space:]]*/, "", rest)
                 if (login_param != "") {
@@ -221,18 +229,18 @@ fix_persistence() {
                     if (login_param != "") { rest=" " login_param rest }
                     rest=" " changes_param rest
                 }
-                line="APPEND" rest
+                line=head rest
             }
             print line
         }' "${c}" > "${c}.new" || true
         # Never install an empty or label-less result over a working boot config —
         # this is the rescue tool; producing an unbootable machine here is the one
         # failure it must not have.
-        if [[ -s "${c}.new" ]] && grep -q '^[[:space:]]*LABEL' "${c}.new"; then
+        if [[ -s "${c}.new" ]] && grep -qE '^[[:space:]]*(LABEL|menuentry)' "${c}.new"; then
             cat "${c}.new" > "${c}"
             rm -f "${c}.new"
             echo "fixed: ${c}  (backup: ${c}.bak-*)"
-            grep -nE '^(DEFAULT|LABEL|APPEND)' "${c}" | sed 's/^/    /'
+            grep -nE '^[[:space:]]*(DEFAULT|LABEL|APPEND|set default|menuentry|linux)' "${c}" | sed 's/^/    /'
         else
             rm -f "${c}.new"
             echo "ERR: rewriting ${c} produced an empty/label-less result — left unchanged" >&2
@@ -352,6 +360,15 @@ EOF
         [[ -f "${iso_file}" ]] || { echo "ERR: ISO not found: ${iso_file}" >&2; exit 1; }
         _iso_mnt="$(mktemp -d)"; _iso_mounted=1
         mount -o loop,ro "${iso_file}" "${_iso_mnt}"
+    fi
+
+    # A new base with the old kernel does not start, and only boot/syslinux is updated
+    # below (porteux#5)
+    if [[ -d "${_iso_mnt}/boot/porteux" || -d "${media}/boot/porteux" ]]; then
+        echo "ERR: PorteuX 3.0 and later keep the kernel in boot/porteux and start with GRUB." >&2
+        echo "     --upgrade-base cannot update those files yet, and a new base with the old" >&2
+        echo "     kernel does not start. Nothing has been changed." >&2
+        exit 1
     fi
 
     # ISO layout: the release's base modules are in /porteux/base (older ISOs

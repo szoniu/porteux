@@ -146,6 +146,16 @@ iso_download() {
     einfo "ISO downloaded: ${iso_path}"
 }
 
+# _release_asset_sha256 — Checksum of the file at URL $1, from the release metadata
+# Prints nothing when there is none.
+_release_asset_sha256() {
+    # Loads the metadata when this run has not needed it yet
+    if [[ -z "${_PORTEUX_RELEASE_JSON:-}" ]]; then porteux_resolve_asset_url "." >/dev/null || true; fi
+    grep -oE '"(digest|browser_download_url)": *("[^"]*"|null)' <<< "${_PORTEUX_RELEASE_JSON:-}" \
+        | awk -v url="\"$1\"" '/^"digest"/ { sum=$0 } /^"browser/ && index($0, url) { print sum; exit }' \
+        | sed -n 's/.*"sha256:\([0-9a-f]\{64\}\)"$/\1/p' || true
+}
+
 # iso_verify — Verify ISO integrity (if checksum available)
 iso_verify() {
     _iso_ensure_filename
@@ -162,33 +172,26 @@ iso_verify() {
         die "ISO file not found: ${iso_path}"
     fi
 
-    # Try to download checksums
-    # Checksum lives alongside the ISO (same path prefix as iso_get_url)
-    local iso_dir
-    iso_dir=$(dirname "${ISO_URL:-}")
-    local checksum_url="${iso_dir}/sha256sum.txt"
-    local checksum_file="${iso_path}.sha256"
-
-    if curl -fsSL --max-time 10 -o "${checksum_file}" "${checksum_url}" 2>/dev/null; then
-        local expected_hash
-        expected_hash=$(grep "${ISO_FILENAME}" "${checksum_file}" | awk '{print $1}')
-        if [[ -n "${expected_hash}" ]]; then
-            local actual_hash
-            actual_hash=$(sha256sum "${iso_path}" | awk '{print $1}')
-            if [[ "${actual_hash}" == "${expected_hash}" ]]; then
-                einfo "SHA256 verification passed"
-            else
-                eerror "SHA256 mismatch!"
-                eerror "  Expected: ${expected_hash}"
-                eerror "  Actual:   ${actual_hash}"
-                return 1
-            fi
-        else
-            ewarn "Checksum not found for ${ISO_FILENAME}, skipping verification"
+    # Older releases have a sha256sum.txt next to the ISO, since 3.0 the only sum is in
+    # the list of files of the release
+    local expected_hash actual_hash
+    expected_hash=$(curl -fsSL --max-time 10 "$(dirname "${ISO_URL:-}")/sha256sum.txt" 2>/dev/null \
+        | awk -v f="${ISO_FILENAME}" 'index($0, f) { print $1; exit }') || expected_hash=""
+    [[ -n "${expected_hash}" ]] || expected_hash=$(_release_asset_sha256 "${ISO_URL:-}")
+    if [[ -n "${expected_hash}" ]]; then
+        actual_hash=$(sha256sum "${iso_path}" | awk '{print $1}')
+        if [[ "${actual_hash}" != "${expected_hash}" ]]; then
+            eerror "SHA256 mismatch!"
+            eerror "  Expected: ${expected_hash}"
+            eerror "  Actual:   ${actual_hash}"
+            # Its size may be right, and then the next run would not download it again
+            rm -f "${iso_path}"
+            eerror "The damaged file was removed. Run ./install.sh --resume to download it again."
+            return 1
         fi
-        rm -f "${checksum_file}"
+        einfo "SHA256 verification passed"
     else
-        ewarn "Could not download checksums, skipping verification"
+        ewarn "No checksum found for ${ISO_FILENAME}, skipping verification"
     fi
 
     # Basic sanity check: file size should be > 100MB

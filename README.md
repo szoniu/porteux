@@ -81,7 +81,7 @@ sudo ./install.sh
 | 3 | ISO download | Pobranie PorteuX ISO dla wybranego desktopu |
 | 4 | ISO verify | Weryfikacja SHA256 (jeśli dostępna) |
 | 5 | ISO extract | Ekstrakcja zawartości ISO na partycję |
-| 6 | Bootloader | syslinux (EFI i BIOS — z ISO PorteuX, bez GRUB-a) |
+| 6 | Bootloader | z ISO PorteuX: GRUB od wydania 3.0, wcześniej syslinux. Tryb BIOS tylko do 2.9 |
 | 7 | Persystencja | Konfiguracja katalogu zmian AUFS |
 | 8 | Moduły | Pobranie opcjonalnych modułów .xzm |
 | 9 | System | Hostname, timezone, locale, keymap |
@@ -106,7 +106,7 @@ Instalator wspiera dual-boot z Windows i innymi systemami Linux:
 - Współdzielenie istniejącego ESP (nigdy nie formatuje)
 - Wizard kurczenia partycji (NTFS, ext4, btrfs)
 - Nowa partycja root tworzona w wolnym miejscu i wykrywana po `sfdisk --append` (nigdy nie zgaduje numeru → nie sformatuje cudzej partycji)
-- Osobny wpis bootowania UEFI dla PorteuX (PorteuX używa syslinux, nie GRUB-a) — system wybierasz z menu boot firmware
+- Osobny wpis bootowania UEFI dla PorteuX (własny program rozruchowy z ISO) — system wybierasz z menu boot firmware
 
 ## Persystencja w PorteuX
 
@@ -237,6 +237,8 @@ Co robi:
 > sudo porteux-update-modules --upgrade-base --no-esp           # instalacja czysto BIOS-owa
 > ```
 
+**PorteuX 3.0 i nowsze:** `--upgrade-base` na razie odmawia, bo te wydania trzymają jądro w innym miejscu i startują GRUB-em, a nowa baza ze starym jądrem nie wstaje.
+
 **⚠️ Najważniejsze — skąd to odpalić.** Nie nadpiszesz bazy, która jest właśnie w użyciu (moduły `.xzm` działającego systemu są loop-montowane). Helper sprawdza to przez `losetup` i **odmówi na żywym systemie**. Dwa bezpieczne sposoby — **żaden to nie reinstalacja**:
 
 **1. Ten sam dysk, bez drugiego USB — `copy2ram` dopisany do TWOJEJ etykiety.**
@@ -291,7 +293,7 @@ To nie brak pakietu — helper to zwykły skrypt, którego w tej sesji po prostu
    ```bash
    sudo porteux-update-modules --fix-persistence
    ```
-   Dopisuje `changes=/porteux` do każdej etykiety poza `fresh`/`text-fresh`, w każdej znalezionej kopii `porteux.cfg` (partycja danych **i** ESP), z backupem `porteux.cfg.bak-<data>`; nigdy nie nadpisze configu wynikiem, w którym zabrakłoby etykiet. Gdy znajdzie więcej niż jedną instalację, wypisze listę i poprosi o `--yes` albo o wskazanie jednej: `--cfg /mnt/<dev>/boot/syslinux/porteux.cfg`. Opcjonalnie `LOGIN_USER=<user>` przywraca też autologin.
+   Dopisuje `changes=/porteux` do każdej etykiety poza `fresh`/`text-fresh`, w każdej znalezionej kopii `porteux.cfg` i `grub.cfg` (partycja danych **i** ESP), z backupem `porteux.cfg.bak-<data>`; nigdy nie nadpisze configu wynikiem, w którym zabrakłoby etykiet. Gdy znajdzie więcej niż jedną instalację, wypisze listę i poprosi o `--yes` albo o wskazanie jednej: `--cfg /mnt/<dev>/boot/syslinux/porteux.cfg`. Opcjonalnie `LOGIN_USER=<user>` przywraca też autologin.
 
 **Po boocie root ma hasło `toor`, nie ma mojego konta** — ten sam powód: sesja bez warstwy `changes`. Nie instaluj ponownie, tylko zbootuj etykietę z `changes=/porteux` (albo napraw ją `--fix-persistence`).
 
