@@ -74,7 +74,14 @@ _adopt_mounted_progress() {
     fi
     # A finished system mounted there is not progress, and checkpoints from before the
     # disks phase are none either
-    if [[ -e "${dir}/finalize" ]]; then return 1; fi
+    if [[ -e "${dir}/finalize" ]]; then
+        # In the wizard this disk was chosen and ERASE typed. --install asks nothing, and a
+        # connection lost at the very end is enough to leave a finished system mounted.
+        if [[ "${MODE:-}" == "install" ]]; then
+            die "${MOUNTPOINT} holds a finished system (${mounted}), and this configuration would install over it. Nothing was changed. The system is ready: unmount it (umount -R ${MOUNTPOINT}) and reboot. To install over it all the same, unmount it and run --install again."
+        fi
+        return 1
+    fi
     local plain="${CHECKPOINT_DIR}"
     CHECKPOINT_DIR="${dir}"
     if ! _past_disks_phase; then CHECKPOINT_DIR="${plain}"; return 1; fi
@@ -111,6 +118,7 @@ screen_progress() {
         checkpoint_migrate_to_target
         _save_config_to_target
     else
+        _refuse_used_root
         einfo "Starting fresh installation"
     fi
 
@@ -262,6 +270,21 @@ _derive_esp_partition() {
     # Nothing to find on an empty disk, and that is not an error: ending on the
     # bare test above returned 1 and set -e stopped every fresh install.
     return 0
+}
+
+# _has_checkpoints — has this installer been at work in the root directory $1?
+_has_checkpoints() {
+    compgen -G "$1${CHECKPOINT_DIR_SUFFIX}/*" >/dev/null
+}
+
+# _refuse_used_root — The manual scheme does not install over an installation of ours
+#
+# It formats nothing: the phases would run again over the system that is there, or the
+# rest of an interrupted one would be finished with new settings.
+_refuse_used_root() {
+    [[ "${PARTITION_SCHEME:-auto}" == "manual" && -n "${ROOT_PARTITION:-}" && "${DRY_RUN:-0}" != "1" ]] || return 0
+    with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _has_checkpoints || return 0
+    die "${ROOT_PARTITION} holds an installation made by this installer, finished or interrupted, and manual partitioning does not format it. Nothing was changed. To go on with an interrupted one, run ./install.sh --resume. To install over it, format the partition first."
 }
 
 # _detect_and_handle_resume — Check for previous progress and ask user

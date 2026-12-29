@@ -576,6 +576,7 @@ tail -f /tmp/porteux-installer.log
 ### Resume (`lib/resume.sh`, porteux#7)
 
 - **`--resume` never partitions or formats** (`_KEEP_DISK` in `tui/progress.sh`): it mounts or stops with a message. A missing `disks` checkpoint, a failed mount and "nothing found" are reasons to stop, not to install anew.
+- **A finished system is never overwritten silently.** `--install` asks nothing, so on a mounted, finished system it stops with a message (`_adopt_mounted_progress`); the wizard goes on, because ERASE was typed there. The manual scheme formats nothing, so it does not touch a partition that carries checkpoints of this installer (`_refuse_used_root`).
 - **Partition names in the saved config are out of date after a reboot.** `rebase_on_found_partition` recomputes them from the partition the data was found on. On the same disk the number is the identity; an ESP or swap on another disk only by UUID (`ESP_UUID`/`SWAP_UUID` in the config, PorteuX has no fstab), otherwise stop.
 - **The root partition is never guessed.** It used to be the first partition with the chosen filesystem, which can be somebody else's Linux. `_derive_esp_partition` looks for the ESP only.
 - **Checkpoints in `/tmp` on a disk do not make an interrupted installation:** finished ones (`finalize`) are skipped, and only files owned by root count. The config is data, not code: `_is_plain_config` lets through `NAME='value'` lines only.
