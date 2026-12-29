@@ -293,6 +293,10 @@ preflight_checks() {
         fi
     fi
 
+    # Only the wizard asks for the ISO. A config without it used to be found out
+    # after the disk had been partitioned.
+    if [[ -z "${ISO_URL:-}" ]] && ! checkpoint_reached "iso_extract"; then iso_get_url; fi
+
     einfo "Preflight checks passed"
 }
 

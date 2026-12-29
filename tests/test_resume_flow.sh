@@ -51,6 +51,22 @@ rc=0; out=$(bash "${SCRIPT_DIR}/install.sh" --resume --config "${T}/mine.conf" 2
 assert_eq "--resume with --config is refused" "1 mine" "${rc} $(cat "${T}/mine.conf")"
 assert_contains "…with a reason" "cannot be combined with --config" "${out}"
 
+echo "=== The ISO is known before the disk is touched ==="
+# Only the wizard asked for its address. --install with a config that names none
+# partitioned the disk and stopped at the download.
+# _preflight <ISO_URL> <checkpoints> <is the release list there>
+_preflight() {
+    rm -rf "${CHECKPOINT_DIR}"; mkdir -p "${CHECKPOINT_DIR}"; for c in $2; do touch "${CHECKPOINT_DIR}/${c}"; done
+    _installer "is_root() { :; }; ensure_dns() { :; }; has_network() { :; }; check_dependencies() { :; }; pgrep() { :; }
+        porteux_resolve_asset_url() { [[ $3 == yes ]] && echo https://example.org/porteux-9-current-lxqt-1-x86_64.iso; }
+        DESKTOP_VARIANT=lxqt ISO_URL='$1'; preflight_checks; echo \"ISO=\${ISO_URL}\"" | grep -o 'ISO=.*\|Could not resolve' || true
+}
+assert_eq "not in the config: looked up" "ISO=https://example.org/porteux-9-current-lxqt-1-x86_64.iso" "$(_preflight "" "" yes)"
+assert_eq "it cannot be found: stop here" "Could not resolve" "$(_preflight "" "" no)"
+assert_eq "in the config: that one" "ISO=https://example.org/mine.iso" "$(_preflight https://example.org/mine.iso "" no)"
+assert_eq "already on the disk: not needed" "ISO=" "$(_preflight "" "disks iso_extract" no)"
+rm -rf "${CHECKPOINT_DIR}"
+
 echo "=== What main does with the result of the scan ==="
 # _main <code of the scan> <found partition> [more stubs] — the real main in resume
 # mode. The disk was /dev/sda when the config was written and it is /dev/sdb now.
