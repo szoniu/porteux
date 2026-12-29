@@ -183,6 +183,8 @@ assert_eq "after 80 ms: the window is shown again" "b 2" "$(_asked "80 a — Fir
 assert_eq "after 2 s: taken" "a 1" "$(_asked "2000 a — First" "2000 b — Second")"
 assert_eq "gum needs 400 ms to start, the answer came 100 ms later: shown again" "b 2" \
     "$(START=400 _asked "500 a — First" "2400 b — Second")"
+# A live medium sets its clock from the network, also while a window is open
+assert_eq "the clock went back an hour: taken" "a 1" "$(_asked "-3600000 a — First" "2000 b — Second")"
 assert_eq "three times in a row: taken, no endless loop" "a 3" "$(_asked "80 b — Second" "80 b — Second" "80 a — First" "80 b — Second")"
 
 echo ""

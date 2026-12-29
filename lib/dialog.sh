@@ -269,7 +269,7 @@ _gum_ask() {
     t0=$(_gum_time_ms)
     gum --version </dev/null &>/dev/null || true
     start=$(( $(_gum_time_ms) - t0 ))
-    if [[ ${start} -gt 1000 ]]; then start=1000; fi
+    if [[ ${start} -gt 1000 || ${start} -lt 0 ]]; then start=1000; fi
     for attempt in 1 2 3; do
         stty -icrnl </dev/tty 2>/dev/null || true
         _gum_drain_tty
@@ -281,6 +281,8 @@ _gum_ask() {
             answer=$(gum "$@" </dev/tty) || rc=$?
         fi
         took=$(( $(_gum_time_ms) - t0 ))
+        # The clock was set back while the window was open: no way to tell
+        if [[ ${took} -lt 0 ]]; then took=$(( start + _GUM_TOO_FAST_MS + 1 )); fi
         if [[ -n "${before}" ]]; then
             stty "${before}" </dev/tty 2>/dev/null || true
         else
