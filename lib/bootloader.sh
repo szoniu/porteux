@@ -139,12 +139,27 @@ readonly BIOS_WHOLE_DISK="In BIOS mode PorteuX can only take a whole disk: its b
 
 # bios_problem — Why this installation would not start in BIOS mode. Nothing: it would.
 bios_problem() {
+    local sector
     if [[ "${PARTITION_SCHEME:-auto}" != "auto" ]]; then
         echo "${BIOS_WHOLE_DISK}"
-    elif [[ "${_KEEP_DISK:-0}" == "1" && "$(_partition_table_of "${TARGET_DISK:-}")" == "gpt" ]]; then
+    elif [[ "${_KEEP_DISK:-0}" == "1" && "$(_partition_table_of "${TARGET_DISK:-}")" != "dos" ]]; then
         echo "The interrupted installation was started in UEFI mode, and this computer is now in BIOS mode. Start it in UEFI mode to go on."
-    elif [[ "$(blockdev --getss "${TARGET_DISK:-}" 2>/dev/null || echo 512)" != "512" ]]; then
-        echo "${TARGET_DISK} does not have sectors of 512 bytes, and the boot loader of PorteuX cannot start from such a disk in BIOS mode."
+    elif [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-[0-2]\. ]] && ! command -v zstd >/dev/null; then
+        echo "The boot loader of PorteuX 2.x is packed with zstd, which this live system does not have. Take an ISO of PorteuX 3.0 or another live system."
+    else
+        sector=$(blockdev --getss "${TARGET_DISK:-}" 2>/dev/null) || sector=""
+        if [[ "${sector:-512}" != "512" ]]; then
+            echo "${TARGET_DISK} does not have sectors of 512 bytes, and the boot loader of PorteuX cannot start from such a disk in BIOS mode."
+        fi
+    fi
+}
+
+# bios_size_note — What of TARGET_DISK an MS-DOS table cannot reach; nothing up to 2 TiB
+bios_size_note() {
+    local bytes
+    bytes=$(blockdev --getsize64 "${TARGET_DISK:-}" 2>/dev/null) || bytes=""
+    if [[ "${bytes}" =~ ^[0-9]+$ && ${bytes} -gt $(( 2 ** 41 )) ]]; then
+        echo "In BIOS mode only the first 2 TiB of this disk can be used. For all of it start this computer in UEFI mode."
     fi
 }
 
@@ -199,12 +214,18 @@ _install_grub_mbr() {
         dd if="${boot_img}" bs=1 skip=90 count=12
         printf '\220\220'
         dd if="${boot_img}" bs=1 skip=104 count=336
-    } > "${mbr}.new" 2>/dev/null
+    } > "${mbr}.new" 2>/dev/null || true
+    # A file cut off, a full /tmp or a sector that could not be read: nothing is written then
+    if [[ ${sectors} -eq 0 || "$(stat -c %s "${mbr}.new")" != "440" ]]; then
+        rm -f "${mbr}" "${mbr}.new"
+        die "The boot loader for ${disk} could not be put together: a part of it is damaged. Nothing was written to the start of the disk. Run ./install.sh --resume to try again."
+    fi
     try "Installing GRUB on ${disk}" dd if="${core_img}" of="${disk}" bs=512 seek=1 conv=notrunc,fsync status=none
     try "Writing the first sector of ${disk}" dd if="${mbr}.new" of="${disk}" bs=440 count=1 conv=notrunc,fsync status=none
-    if ! cmp -s -n "$(stat -c %s "${core_img}")" "${core_img}" <(dd if="${disk}" bs=512 skip=1 count="${sectors}" status=none) ||
-       ! cmp -s -n 440 "${mbr}.new" "${disk}"; then
-        ewarn "The boot loader could not be read back from ${disk} as it was written: PorteuX may not start"
+    if ! dd if="${disk}" bs=512 skip=1 count="${sectors}" status=none | head -c "$(stat -c %s "${core_img}")" | cmp -s - "${core_img}" ||
+       ! head -c 440 "${disk}" | cmp -s - "${mbr}.new"; then
+        rm -f "${mbr}" "${mbr}.new"
+        die "The boot loader on ${disk} is not the one that was written, so PorteuX would not start. Run ./install.sh --resume to try again."
     fi
     rm -f "${mbr}" "${mbr}.new"
     einfo "GRUB installed at the start of ${disk}"
@@ -218,6 +239,7 @@ _install_extlinux_mbr() {
     dir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-extlinux.XXXXXX")
     try "Unpacking syslinux" sh "$2" --quiet --accept --noexec --nox11 --target "${dir}"
     try "Installing syslinux" "${dir}/extlinux.x64" --install "${MOUNTPOINT}/boot/efi/boot/syslinux"
+    if [[ "$(stat -c %s "${dir}/mbr.bin" 2>/dev/null)" != "440" ]]; then die "The boot loader in this ISO is damaged. Run ./install.sh --resume to try again."; fi
     try "Writing the first sector of ${disk}" dd if="${dir}/mbr.bin" of="${disk}" bs=440 count=1 conv=notrunc,fsync status=none
     rm -rf "${dir}"
     einfo "Syslinux installed on ${disk}"

@@ -308,6 +308,8 @@ preflight_checks() {
         local problem
         problem=$(bios_problem)
         if [[ -n "${problem}" ]]; then die "${problem} Nothing was changed."; fi
+        problem=$(bios_size_note)
+        if [[ -n "${problem}" ]]; then ewarn "${problem}"; fi
     fi
 
     einfo "Preflight checks passed"
