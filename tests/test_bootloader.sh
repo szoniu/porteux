@@ -141,15 +141,6 @@ _syslinux_cfg > "${F}/porteux.cfg"
 ALLOW_NONROOT_FIX=1 bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${F}/porteux.cfg" > /dev/null 2>&1 || true
 assert_eq "…and porteux.cfg as before" "changes=/porteux 3 kvm.enable_virt_at_load=0" "$(_args "${F}/porteux.cfg" text)"
 
-echo "=== porteux-update-modules --upgrade-base ==="
-# It swapped the base and left the kernel of a 3.0 installation as it was
-U="${T}/up"; mkdir -p "${U}/bin" "${U}/disk/porteux/base" "${U}/disk/boot/porteux" "${U}/iso/porteux/base" "${U}/iso/boot/porteux"
-printf '#!/bin/sh\necho 0\n' > "${U}/bin/id"; printf '#!/bin/sh\n' > "${U}/bin/losetup"; chmod +x "${U}/bin/"*
-echo old > "${U}/disk/porteux/base/003-lxqt-1.xzm"; echo new > "${U}/iso/porteux/base/003-lxqt-2.xzm"
-rc=0; out=$(PATH="${U}/bin:${PATH}" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --upgrade-base --no-esp --base-dir "${U}/disk/porteux/base" --iso "${U}/iso" 2>&1) || rc=$?
-assert_eq "3.0: refused with a reason" "1 1" "${rc} $(grep -c 'Nothing has been changed' <<< "${out}" || true)"
-assert_eq "…and the base is the old one" "003-lxqt-1.xzm" "$(cd "${U}/disk/porteux/base" && echo *)"
-
 echo "=== The checksum of the ISO ==="
 # The release has had no sha256sum.txt since 3.0: nothing was verified
 _verify() {

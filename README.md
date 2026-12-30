@@ -225,6 +225,8 @@ Helper (tryb opcjonalny):
 - usuwa starszą wersję dopiero po udanym pobraniu nowej,
 - respektuje `MODULES_DIR=/inna/sciezka` (lub `--modules-dir`), jeśli trzymasz moduły gdzie indziej.
 
+> Moduły są zawsze z **najnowszego** wydania. Na starszej bazie najpierw zrób `--upgrade-base`, potem `--download`.
+>
 > `--download` podbija **tylko moduły opcjonalne**. Bazy (`000`–`003`) tu nie zobaczysz — nie jest publikowana jako asset. Do zmiany wersji systemu służy `--upgrade-base` poniżej.
 
 ### Pełna aktualizacja wersji — np. 2.7 → 2.8 (`--upgrade-base`)
@@ -237,18 +239,23 @@ sudo porteux-update-modules --upgrade-base --iso /mnt/usb  # użyj już zamontow
 ```
 
 Co robi:
-- wykrywa Twój wariant pulpitu z modułu `003-<pulpit>` w `/porteux/base` i bierze pasujące ISO (kde/xfce/lxqt/…),
-- podmienia `000`–`003` + `vmlinuz`/`initrd` (+ `EFI/BOOT`), **zostawia `/porteux/changes` (Twoje dane), `/porteux/modules` i `/porteux/optional`**, zachowuje Twój `porteux.cfg` (czyli `DEFAULT`, `changes=`, `login=`),
-- backup starej bazy i plików bootowych → `/porteux/.upgrade-backup-<data>`, a na końcu wypisuje gotowe polecenia **rollbacku** (drukowane także wtedy, gdy upgrade przerwie się w połowie).
+- wykrywa Twój wariant pulpitu z modułu `003-<pulpit>` w `/porteux/base` i bierze pasujące ISO (kde/xfce/lxqt/…), sprawdza jego sumę, a po udanej podmianie kasuje plik,
+- podmienia `000`–`003` + `vmlinuz`/`initrd` i mikrokod (+ `EFI/BOOT`), **zostawia `/porteux/changes` (Twoje dane), `/porteux/modules` i `/porteux/optional`**, zachowuje Twój `porteux.cfg` (czyli `DEFAULT`, `changes=`, `login=`),
+- backup starej bazy i plików bootowych → `/porteux/.upgrade-backup-<data>`, w tym `rollback.sh`: `sudo bash /mnt/<dev>/porteux/.upgrade-backup-<data>/rollback.sh` przywraca poprzednią wersję, także po aktualizacji przerwanej w połowie.
 
-> **UEFI: jądro istnieje w DWÓCH kopiach.** Instalacja UEFI trzyma `vmlinuz`/`initrd` zarówno na partycji danych, jak i na ESP — i to z ESP startuje firmware. Podmiana tylko jednej kopii = stare jądro przy nowej bazie, czyli brak pasujących `/lib/modules` i system, który nie wstaje. Helper wykrywa ESP sam (skanuje `/mnt/*`, `/boot/efi`) i aktualizuje obie kopie; gdy maszyna działa w trybie UEFI, a ESP nie da się znaleźć — **przerywa przed tknięciem czegokolwiek** i każe wskazać go jawnie:
+> **Jądro istnieje w DWÓCH kopiach.** Instalacja trzyma `vmlinuz`/`initrd` zarówno na partycji danych, jak i na ESP — i to z ESP startuje komputer. Podmiana tylko jednej kopii = stare jądro przy nowej bazie, czyli brak pasujących `/lib/modules` i system, który nie wstaje. Helper sam znajduje ESP na tym samym dysku i aktualizuje obie kopie; gdy nie ma pewności, że zna wszystkie, **przerywa przed tknięciem czegokolwiek** i każe wskazać ją jawnie. PorteuX na innym dysku (np. pendrive, z którego startujesz) zostaje nietknięty:
 >
 > ```bash
 > sudo porteux-update-modules --upgrade-base --esp /mnt/<esp>   # ESP zamontowany ręcznie
-> sudo porteux-update-modules --upgrade-base --no-esp           # instalacja czysto BIOS-owa
+> sudo porteux-update-modules --upgrade-base --no-esp           # jądro jest tylko w jednym miejscu
 > ```
 
-**PorteuX 3.0 i nowsze:** `--upgrade-base` na razie odmawia, bo te wydania trzymają jądro w innym miejscu i startują GRUB-em, a nowa baza ze starym jądrem nie wstaje.
+**Z 2.x na 3.0:** wydanie 3.0 trzyma jądro w `boot/porteux` i startuje GRUB-em. Po aktualizacji instalacja zostaje przy swoim syslinuksie i `boot/syslinux`, tylko z nowym jądrem, więc menu i ustawienia się nie zmieniają. Helper założony razem z systemem tego jeszcze nie umie. Pobierz nowy i uruchamiaj jego, także w sposobie 2 niżej:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/szoniu/porteux/main/scripts/porteux-update-modules.sh -o /tmp/helper.sh
+sudo bash /tmp/helper.sh --upgrade-base        # z innego medium: z --base-dir jak niżej
+```
 
 **⚠️ Najważniejsze — skąd to odpalić.** Nie nadpiszesz bazy, która jest właśnie w użyciu (moduły `.xzm` działającego systemu są loop-montowane). Helper sprawdza to przez `losetup` i **odmówi na żywym systemie**. Dwa bezpieczne sposoby — **żaden to nie reinstalacja**:
 
