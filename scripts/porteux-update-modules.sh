@@ -322,12 +322,15 @@ _device_of() {
 
 # _disk_of <path> — the disk it lies on; nothing when that cannot be found out
 _disk_of() {
-    local dev parent
-    dev="$(_device_of "$1")"
-    parent="$(lsblk -no PKNAME "${dev}" 2>/dev/null)" || return 0
-    parent="${parent%%$'\n'*}"
-    # Without a partition table the filesystem is on the disk itself
-    if [[ -n "${parent}" ]]; then echo "/dev/${parent}"; else echo "${dev}"; fi
+    { lsblk -nsrpo NAME,TYPE "$(_device_of "$1")" 2>/dev/null || true; } | awk '$2 == "disk" { print $1; exit }'
+}
+
+# _mounted_at <partition> — the directory, nothing when it is not mounted
+_mounted_at() {
+    local dev mnt
+    while read -r dev mnt _; do
+        if [[ "${dev}" == "$1" ]]; then printf '%b\n' "${mnt//\\/\\0}"; return 0; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
 }
 
 # _copy_kernel <from> <to> — kernel, initrd and microcode; never the boot settings
@@ -457,27 +460,40 @@ EOF
     # with no kernel of PorteuX on it is somebody else's.
     local -a boot_roots=("${media}")
     local c r disk elsewhere=""
-    # _add_root <directory> — once each; 1 when it is there already
-    _add_root() {
+    _has_root() {
         local known
-        for known in "${boot_roots[@]}"; do if [[ "${known}" == "$1" ]]; then return 1; fi; done
+        for known in "${boot_roots[@]}"; do if [[ "${known}" == "$1" ]]; then return 0; fi; done
+        return 1
+    }
+    # _add_root <directory> — once each, and only a second copy: another installation has
+    # a base of its own, and its kernel has to stay with that one
+    _add_root() {
+        if _has_root "$1" || compgen -G "$1/porteux/base/*.xzm" >/dev/null; then return 0; fi
         boot_roots+=("$1")
     }
     disk="$(_disk_of "${media}")"
     for c in "${ESP_PATHS[@]+"${ESP_PATHS[@]}"}"; do
         r="$(cd "${c}" 2>/dev/null && pwd -P)" || { echo "ERR: --esp ${c} is not a directory" >&2; exit 1; }
         [[ -n "$(_kernel_dirs "${r}")" ]] || { echo "ERR: --esp ${c} has no kernel of PorteuX on it. Nothing has been changed." >&2; exit 1; }
-        _add_root "${r}" || true
+        _add_root "${r}"
     done
+    # The FAT partitions of that disk, wherever they are mounted
+    local unseen="" part type
+    while read -r part type; do
+        [[ "${type}" == "vfat" ]] || continue
+        c="$(_mounted_at "${part}")"
+        if [[ -z "${c}" ]]; then unseen+=" ${part}"
+        elif [[ -n "$(_kernel_dirs "${c}")" ]]; then _add_root "$(cd "${c}" && pwd -P)"; fi
+    done < <(lsblk -nrpo NAME,FSTYPE "${disk:-/dev/null}" 2>/dev/null || true)
     for c in "${media}/boot/efi" /boot/efi "${MNT_DIR:-/mnt}"/*/boot/efi "${MNT_DIR:-/mnt}"/*; do
         [[ -d "${c}" && -n "$(_kernel_dirs "${c}")" ]] || continue
         r="$(cd "${c}" && pwd -P)"
         # The ISO or the medium this was started from
         [[ "${r}" != "$(cd "${_iso_mnt}" && pwd -P)" ]] || continue
         if [[ -n "${disk}" && "$(_disk_of "${r}")" == "${disk}" ]]; then
-            _add_root "${r}" || true
-        elif [[ " ${boot_roots[*]} " != *" ${r} "* && "${elsewhere}" != *" ${r}"$'\n'* ]]; then
-            elsewhere+="       --esp ${r}"$'\n'
+            _add_root "${r}"
+        elif ! _has_root "${r}" && [[ "${elsewhere}" != *" $(printf '%q' "${r}")"$'\n'* ]]; then
+            elsewhere+="$(printf '       --esp %q' "${r}")"$'\n'
         fi
     done
     if [[ -n "${elsewhere}" ]]; then
@@ -488,10 +504,6 @@ EOF
     if [[ ${#boot_roots[@]} -eq 1 && ${NO_ESP} -ne 1 && ${FORCE} -ne 1 ]]; then
         # In BIOS mode there may really be only one: then the FAT partition of that disk is
         # mounted and has no kernel on it, or there is no such partition.
-        local unseen="" part type
-        while read -r part type; do
-            if [[ "${type}" == "vfat" ]] && ! grep -q "^${part} " "${PROC_MOUNTS:-/proc/mounts}"; then unseen+=" ${part}"; fi
-        done < <(lsblk -nrpo NAME,FSTYPE "${disk:-/dev/null}" 2>/dev/null || true)
         if [[ -d "${EFI_DIR:-/sys/firmware/efi}" || -z "${disk}" || -n "${unseen}" || -n "${elsewhere}" ]]; then
             cat >&2 <<EOF
 ERR: no second copy of the boot files was found besides ${media}.
@@ -505,6 +517,15 @@ EOF
             exit 1
         fi
     fi
+    local kdir initrd found=0
+    initrd="$(cd "${_iso_mnt}/${iso_kernel}" && compgen -G 'initrd.*' | head -n1)" || initrd=""
+    for r in "${boot_roots[@]}"; do
+        for kdir in $(_kernel_dirs "${r}"); do
+            found=1
+            [[ -f "${r}/${kdir}/${initrd}" ]] || { echo "ERR: ${r}/${kdir} has no ${initrd:-initrd}, which the ISO has: its boot config would go on loading the old initrd. Nothing has been changed." >&2; exit 1; }
+        done
+    done
+    [[ ${found} -eq 1 ]] || { echo "ERR: no kernel of PorteuX on ${boot_roots[*]}: the new base would not start. Nothing has been changed." >&2; exit 1; }
     echo "Boot media:     ${boot_roots[*]}"
 
     # ---- back up the current base + boot --------------------------------------
@@ -527,7 +548,7 @@ EOF
 
     # Per-medium backup of the boot files, BEFORE anything is overwritten. Each copy
     # gets a line of the rollback, so that one can only name what is really there.
-    local kdir i=0 base_moved=0
+    local i=0 base_moved=0
     local -a undo=()
     for r in "${boot_roots[@]}"; do
         for kdir in $(_kernel_dirs "${r}"); do
@@ -554,13 +575,15 @@ EOF
         echo "ROLLBACK (restores the previous base and boot files):"
         # Until all of the old base is in the backup, what is in base/ is still the old one
         if [[ ${base_moved} -eq 1 ]]; then printf '  rm -f %q/00[0-3]-*.xzm\n' "${BASE_MODULES_DIR}"; fi
-        printf '  mv %q/modules/*.xzm %q/\n' "${bak}" "${BASE_MODULES_DIR}"
+        if compgen -G "${bak}/modules/*.xzm" >/dev/null; then printf '  mv %q/modules/*.xzm %q/\n' "${bak}" "${BASE_MODULES_DIR}"; fi
         printf '  %s\n' "${undo[@]}"
         echo "  sync"
     }
 
     # From here on the install is mid-swap: any abort must print the rollback.
-    trap '_ub_rollback_hint >&2' ERR
+    # Once: with set -E the trap also fires in the function that has failed.
+    local hinted=0
+    trap 'if [[ ${hinted} -eq 0 ]]; then hinted=1; _ub_rollback_hint >&2; fi' ERR
     for f in "${BASE_MODULES_DIR}"/000-*.xzm "${BASE_MODULES_DIR}"/001-*.xzm \
              "${BASE_MODULES_DIR}"/002-*.xzm "${BASE_MODULES_DIR}"/003-*.xzm; do
         if [[ -e "$f" ]]; then mv "$f" "${bak}/modules/"; fi
@@ -602,7 +625,7 @@ EOF
     echo "If the new base misbehaves (e.g. a stale overlay clashes with new libraries):"
     _ub_rollback_hint
     echo
-    echo "Once the new release is confirmed good, reclaim space: rm -rf ${bak}"
+    echo "Once the new release is confirmed good, reclaim space: rm -rf $(printf '%q' "${bak}")"
 }
 
 if [[ "${MODE}" == "upgrade-base" ]]; then

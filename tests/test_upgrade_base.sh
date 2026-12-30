@@ -15,14 +15,17 @@ assert_eq() {
 
 M="${T}/mnt" B="${T}/bin"; mkdir -p "${B}" "${T}/efi"
 printf '#!/bin/sh\necho 0\n' > "${B}/id"; printf '#!/bin/sh\ncat "%s/loops" 2>/dev/null; true\n' "${T}" > "${B}/losetup"
-# lsblk -no PKNAME <partition> and lsblk -nrpo NAME,FSTYPE <disk>: zz1 is on zz, a whole disk on nothing
+# lsblk -nsrpo NAME,TYPE <device>: it and what it lies on; -nrpo NAME,FSTYPE <disk>: what is on it
 cat > "${B}/lsblk" <<STUB
 #!/bin/sh
 [ -z "\${NO_LSBLK:-}" ] || exit 1
 for last; do :; done
 case "\$*" in
-    *PKNAME*) case "\$last" in *[0-9]) basename "\${last%%[0-9]*}" ;; *) echo ;; esac ;;
-    *FSTYPE*) cat "${T}/parts" ;;
+    *NAME,TYPE*) case "\$last" in
+        *n[0-9]p[0-9]) echo "\$last part"; echo "\${last%p?} disk" ;;
+        *[0-9]) echo "\$last part"; echo "\${last%%[0-9]*} disk" ;;
+        *) echo "\$last disk" ;; esac ;;
+    *NAME,FSTYPE*) cat "${T}/parts" ;;
 esac
 STUB
 chmod +x "${B}"/*
@@ -51,6 +54,8 @@ _upgrade() {
         --upgrade-base --base-dir "${M}/zz2/porteux/base" --iso "${T}/iso" "$@" > "${T}/out" 2>&1 || rc=$?
     echo "${rc}"
 }
+# _rollback — run what it has printed; the code
+_rollback() { local rc=0; sed -n '/^ROLLBACK/,/^  sync/p' "${T}/out" | sed 1d > "${T}/rollback.sh"; bash -e "${T}/rollback.sh" >/dev/null 2>&1 || rc=$?; echo "${rc}"; }
 # _state <root> <kernel directory> — vmlinuz, initrd, both microcodes, settings, loader
 _state() { ( cd "$1"; cat "$2"/{vmlinuz,initrd.zst,intel-ucode.img,amd-ucode.img,porteux.cfg} EFI/BOOT/bootx64.efi ) 2>&1 | paste -sd, -; }
 _base() { ( cd "${M}/zz2/porteux/base"; printf '%s ' *; cat ./*.xzm | sort -u ) | paste -sd' ' -; }
@@ -66,8 +71,7 @@ assert_eq "kernel, initrd, microcode and loader on the ESP too, with the setting
 assert_eq "…and on the data partition" "${NEW}" "$(_state "${M}/zz2" boot/porteux)"
 assert_eq "the changes of the user are left alone" "mine" "$(cat "${M}/zz2/porteux/changes/file")"
 echo "=== Rollback, with the commands it has printed ==="
-sed -n '/^ROLLBACK/,/^  sync/p' "${T}/out" | sed 1d > "${T}/rollback.sh"
-assert_eq "they run without an error" 0 "$(rc=0; bash -e "${T}/rollback.sh" >/dev/null 2>&1 || rc=$?; echo "${rc}")"
+assert_eq "they run without an error" 0 "$(_rollback)"
 assert_eq "the old base" "${OLD_BASE}" "$(_base)"
 assert_eq "the old boot files, both copies" "${OLD}|${OLD}" "$(_state "${M}/zz1" boot/porteux)|$(_state "${M}/zz2" boot/porteux)"
 
@@ -82,6 +86,13 @@ _system 2 2
 assert_eq "2.x to a newer 2.x: as before, with the loader" "0 ${NEW} ${NEW}" "$(_upgrade) $(_state "${M}/zz1" boot/syslinux) $(_state "${M}/zz2" boot/syslinux)"
 
 echo "=== What belongs to somebody else ==="
+# A second PorteuX on the same disk has a kernel of its own, for its own base
+_system 3 3; _boot "${M}/zz3" boot/porteux old; mkdir -p "${M}/zz3/porteux/base"; echo old > "${M}/zz3/porteux/base/001-core-1.xzm"; echo "/dev/zz3 ${M}/zz3 ext4 rw 0 0" >> "${T}/mounts"
+assert_eq "another installation on the same disk" "0 ${NEW} ${OLD}" "$(_upgrade) $(_state "${M}/zz1" boot/porteux) $(_state "${M}/zz3" boot/porteux)"
+_system 3 3 one; _boot "${M}/zz3" boot/porteux old; mkdir -p "${M}/zz3/porteux/base"; echo old > "${M}/zz3/porteux/base/001-core-1.xzm"; printf '%s\n' "/dev/zz2 ${M}/zz2 ext4 rw 0 0" "/dev/zz3 ${M}/zz3 ext4 rw 0 0" > "${T}/mounts"
+assert_eq "…does not pass for the ESP that is not mounted" "1 ${OLD}" "$(_upgrade) $(_state "${M}/zz2" boot/porteux)"
+_system 3 3; mv "${M}/zz1" "${T}/efi-dir"; printf '%s\n' "/dev/zz1 ${T}/efi-dir vfat rw 0 0" "/dev/zz2 ${M}/zz2 ext4 rw 0 0" > "${T}/mounts"
+assert_eq "the ESP is mounted in an unusual place: found by its partition" "0 ${NEW}" "$(_upgrade) $(_state "${T}/efi-dir" boot/porteux)"
 _system 3 3
 _boot "${M}/yy1" boot/porteux old; echo "/dev/yy1 ${M}/yy1 vfat rw 0 0" >> "${T}/mounts"                 # a PorteuX stick
 mkdir -p "${M}/zz5/EFI/BOOT"; echo theirs > "${M}/zz5/EFI/BOOT/bootx64.efi"; echo "/dev/zz5 ${M}/zz5 vfat rw 0 0" >> "${T}/mounts"   # an ESP without PorteuX
@@ -104,7 +115,7 @@ _system 3 3
 assert_eq "nobody can say which disk it is: nothing is taken for granted" "1 ${OLD_BASE} ${OLD}" "$(NO_LSBLK=1 _upgrade) $(_base) $(_state "${M}/zz1" boot/porteux)"
 _system 3 3; mv "${M}/zz1" "${M}/my esp"; printf '%s\n' "/dev/zz1 ${M}/my\\040esp vfat rw 0 0" "/dev/zz2 ${M}/zz2 ext4 rw 0 0" > "${T}/mounts"
 assert_eq "a space in the name of the directory" "0 ${NEW}" "$(_upgrade) $(_state "${M}/my esp" boot/porteux)"
-sed -n '/^ROLLBACK/,/^  sync/p' "${T}/out" | sed 1d > "${T}/rollback.sh"; bash -e "${T}/rollback.sh" >/dev/null 2>&1 || true
+assert_eq "…its rollback runs to the end" 0 "$(_rollback)"
 assert_eq "…also in the rollback" "${OLD}" "$(_state "${M}/my esp" boot/porteux)"
 
 echo "=== A copy that was not found is a reason to stop ==="
@@ -130,16 +141,32 @@ assert_eq "an ISO without a kernel" "1 ${OLD_BASE} ${OLD}" "$(_nothing)"
 _system 3 3; echo "/dev/loop1: [2049]:12 (${M}/zz2/porteux/base/001-core-1.xzm)" > "${T}/loops"
 assert_eq "the base is in use" "1 ${OLD_BASE} ${OLD}" "$(_nothing)"
 
+_system 3 3 one; mv "${M}/zz2/boot" "${T}/away"; mkdir "${M}/zz2/boot"
+assert_eq "no kernel anywhere: a new base alone would not start" "1 ${OLD_BASE}" "$(EFI=/nowhere _upgrade --no-esp) $(_base)"
+_system 3 3; mv "${T}/iso/boot/porteux/initrd.zst" "${T}/iso/boot/porteux/initrd.new"
+assert_eq "an initrd of another name: the boot config would go on loading the old one" "1 ${OLD_BASE} ${OLD}" "$(_nothing)"
+
 echo "=== Interrupted in the middle ==="
 _system 3 3; printf '#!/bin/sh\ncase "$*" in *iso/boot/porteux/vmlinuz*zz1*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cp)" > "${B}/cp"; chmod +x "${B}/cp"
 assert_eq "the ESP cannot be written: it stops" 1 "$(_upgrade)"
-rm "${B}/cp"; sed -n '/^ROLLBACK/,/^  sync/p' "${T}/out" | sed 1d > "${T}/rollback.sh"; bash -e "${T}/rollback.sh" >/dev/null 2>&1 || true
+rm "${B}/cp"
+assert_eq "…its rollback runs to the end" 0 "$(_rollback)"
 assert_eq "…and what it prints brings everything back" "${OLD_BASE} ${OLD} ${OLD}" "$(_base) $(_state "${M}/zz1" boot/porteux) $(_state "${M}/zz2" boot/porteux)"
 
 _system 3 3; printf '#!/bin/sh\ncase "$1" in *base/001*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "${B}/mv"; chmod +x "${B}/mv"
 assert_eq "the old base cannot be moved away: it stops" 1 "$(_upgrade)"
-rm "${B}/mv"; sed -n '/^ROLLBACK/,/^  sync/p' "${T}/out" | sed 1d > "${T}/rollback.sh"; bash -e "${T}/rollback.sh" >/dev/null 2>&1 || true
+rm "${B}/mv"
+assert_eq "…its rollback runs to the end" 0 "$(_rollback)"
 assert_eq "…and the rollback does not remove what is still there" "${OLD_BASE} ${OLD}" "$(_base) $(_state "${M}/zz2" boot/porteux)"
+
+_system 3 3; printf '#!/bin/sh\ncase "$1" in *base/000*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "${B}/mv"; chmod +x "${B}/mv"
+assert_eq "…not even the first module" 1 "$(_upgrade)"
+rm "${B}/mv"
+assert_eq "…its rollback runs to the end" "0 ${OLD_BASE}" "$(_rollback) $(_base)"
+
+echo "=== NVMe: the disk of a partition is not its name without digits ==="
+_system 3 3; _boot "${M}/yy1" boot/porteux old; printf '%s\n' "/dev/nvme0n1p1 ${M}/zz1 vfat rw 0 0" "/dev/nvme0n1p2 ${M}/zz2 ext4 rw 0 0" "/dev/nvme1n1p1 ${M}/yy1 vfat rw 0 0" > "${T}/mounts"; printf '%s\n' "/dev/nvme0n1p1 vfat" "/dev/nvme0n1p2 ext4" > "${T}/parts"
+assert_eq "its own ESP, not the one on the other drive" "0 ${NEW} ${OLD}" "$(_upgrade) $(_state "${M}/zz1" boot/porteux) $(_state "${M}/yy1" boot/porteux)"
 
 echo "=== Started with nohd: the partition of PorteuX is a link in /mnt ==="
 _system 3 3; mkdir -p "${M}/live/mnt"; mv "${M}/zz2" "${M}/live/mnt/zz2"; ln -s "${M}/live/mnt/zz2" "${M}/zz2"; sed -i "s|${M}/zz2|${M}/live/mnt/zz2|" "${T}/mounts"
