@@ -86,7 +86,6 @@ readonly DIALOG_TIMEOUT=0
 
 # Gum (bundled TUI backend)
 : "${GUM_VERSION:=0.17.0}"
-: "${GUM_CACHE_DIR:=/tmp/porteux-installer-gum}"
 
 # Exit codes for TUI screens
 readonly TUI_NEXT=0

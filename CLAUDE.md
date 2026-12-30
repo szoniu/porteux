@@ -270,6 +270,9 @@ Identical to Void installer: `disk_plan_auto()` / `disk_plan_dualboot()` → `di
 
 Bundled in `data/gum.tar.gz`. Priority: gum > dialog > whiptail. Static binary, zero dependencies.
 
+- `_extract_bundled_gum()` extracts to a new `mktemp -d` directory of this run, `remove_bundled_gum` deletes it on exit. Never a fixed path under `/tmp`: root would run what another user put there (void#47)
+- It is called by the shell function `gum()`, `PATH` stays as it was: anybody can read the name of the directory, and in the chroot or once it is deleted that name is free, so a directory made under it would come first for every command
+
 ## Post-install updates (`scripts/porteux-update-modules.sh`)
 
 PorteuX has no package manager for the system itself, so updates are module
@@ -312,6 +315,7 @@ bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
 bash tests/test_live_system.sh   # The disk the live system runs from is not written over
 bash tests/test_gum_keys.sh      # Enter pressed before a gum window is there; terminal restored
+bash tests/test_bundled_gum.sh   # Where gum is run from: a new directory in every run, PATH as it was, nothing left behind
 bash tests/test_hardware.sh      # GPU database lookups (TODO)
 bash tests/test_disk.sh          # Disk planning dry-run with sfdisk scripts (TODO)
 bash tests/test_checkpoint.sh    # Checkpoint set/reached/clear/validate (TODO)
