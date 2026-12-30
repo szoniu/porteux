@@ -2,6 +2,16 @@
 # preset_load.sh — Load a saved preset configuration
 source "${LIB_DIR}/protection.sh"
 
+# _import_or_say — Import a preset, or say why nothing was taken from it
+_import_or_say() {
+    local why
+    # A look first, for the reason; preset_import runs in this shell, not in $( )
+    if why=$(config_load "$1" 2>&1) && preset_import "$1"; then return 0; fi
+    why=$(grep -F '[ERROR] ' <<< "${why}" | sed 's/^\[ERROR\] //') || why="It cannot be read."
+    dialog_msgbox "Preset Not Loaded" "$1\n\n${why}\n\nNothing was changed." || true
+    return 1
+}
+
 screen_preset_load() {
     # Consent from an earlier visit must not skip a configuration started fresh
     unset _PRESET_SKIP_TO_USER
@@ -27,7 +37,7 @@ screen_preset_load() {
                 "${latest:-/root/porteux-preset.conf}") || return ${TUI_BACK}
 
             if [[ -f "${file}" ]]; then
-                preset_import "${file}"
+                _import_or_say "${file}" || return "${TUI_BACK}"
                 einfo "Preset loaded from ${file}"
 
                 if dialog_yesno "Skip to Summary" \
@@ -57,7 +67,7 @@ screen_preset_load() {
 
             local selected
             selected=$(dialog_menu "Example Presets" "${presets[@]}") || return ${TUI_BACK}
-            preset_import "${SCRIPT_DIR}/presets/${selected}"
+            _import_or_say "${SCRIPT_DIR}/presets/${selected}" || return "${TUI_BACK}"
             einfo "Preset loaded: ${selected}"
             ;;
     esac

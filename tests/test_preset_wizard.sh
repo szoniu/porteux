@@ -123,6 +123,24 @@ assert_eq "pusta ścieżka: dalej, bez zapisu" "${TUI_NEXT}:"          "$(_save 
 assert_eq "Yes i ścieżka: zapis i dalej"     "${TUI_NEXT}:[/x.conf]" "$(_save 0 0 /x.conf)"
 
 # ---------------------------------------------------------------------------
+echo "=== Preset, którego nie da się bezpiecznie wczytać (porteux#8) ==="
+mkdir -p "${TEST_TMPDIR}/must [1] Line"
+_bad="${TEST_TMPDIR}/must [1] Line/zly.conf"; printf '%s\n' "KEYMAP='de'" 'HOSTNAME="$(id)"' > "${_bad}"
+_import() {
+    (
+        KEYMAP=pl HOSTNAME=moj TARGET_DISK=/dev/sda _PRESET_SKIP_TO_USER=""
+        dialog_menu() { echo file; }; dialog_inputbox() { echo "${_bad}"; }; dialog_yesno() { echo "PYTANIE" >> "${TEST_TMPDIR}/okna"; }
+        dialog_msgbox() { echo "$1" >> "${TEST_TMPDIR}/okna"; echo "$2" > "${TEST_TMPDIR}/powod"; }
+        : > "${TEST_TMPDIR}/okna"; rc=0; screen_preset_load >/dev/null 2>&1 || rc=$?
+        echo "${rc} ${KEYMAP} ${HOSTNAME} ${TARGET_DISK} skok=${_PRESET_SKIP_TO_USER:-} $(paste -sd'|' "${TEST_TMPDIR}/okna")"
+    )
+}
+assert_eq "komunikat i powrót, nic nie wczytane, bez pytania o przeskok" \
+    "${TUI_BACK} pl moj /dev/sda skok= Preset Not Loaded" "$(_import)"
+assert_eq "…z numerem linii i nazwą zmiennej" "1" "$(grep -c 'Line 2 .*HOSTNAME' "${TEST_TMPDIR}/powod" || true)"
+assert_eq "…i nic poza powodem" "0" "$(grep -c 'INFO\|WARN' "${TEST_TMPDIR}/powod" || true)"
+
+# ---------------------------------------------------------------------------
 echo "=== btrfs: z układem i bez subwolumenów ==="
 
 # _btrfs_mounts <czy @ jest już na dysku 0/1> — prawdziwy mount_filesystems

@@ -82,7 +82,7 @@ preset_import() {
     done
 
     # Load preset (only non-hardware values)
-    config_load "${file}"
+    config_load "${file}" || return 1
 
     # Restore hardware values (re-detected values take priority)
     for hw_var in "${PRESET_HW_VARS[@]}"; do
