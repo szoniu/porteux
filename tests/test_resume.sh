@@ -146,6 +146,9 @@ _reset; _disk sda sda1:ext4:R1 sda2:btrfs:R2; mkdir -p "${DEV}/sda1/etc"
 rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?
 assert_eq "a partition that cannot be mounted: said by name, not 'nothing found'" "3 1" "${rc} $(grep -c 'could not be mounted: /dev/sda2[.]' <<< "${RESUME_PROBLEM}")"
 _reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; mkdir -p "${DEV}/sda1"; _install sda2 "" 1
+# …the first one is not a directory the mount stub can copy
+_reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; _install sda2 "" 1
+assert_eq "…and known about when another one is taken" "0 /dev/sda2 /dev/sda1" "$(rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?; echo "${rc} ${RESUME_FOUND_PARTITION} ${RESUME_UNREADABLE:-}")"
 assert_eq "goes on when the first partition has nothing" "0 /dev/sda2" "$(_resume)"
 
 # Mounting the top level of a btrfs always works, so it would hide @
@@ -348,12 +351,23 @@ assert_eq "also when nothing was" " in /target${CHECKPOINT_DIR_SUFFIX}" "$(_migr
 
 # _swap <swap partitions on the disk...> — "partition" chosen again in the wizard
 _swap() {
-    ( _reset; _disk sda "$@"; RESUME_FOUND_PARTITION=/dev/sda2 RESUME_FOUND_FSTYPE=ext3 SWAP_TYPE=partition SWAP_PARTITION=""; unset BTRFS_SUBVOLUMES
+    ( _reset; _disk sda "$@"; RESUME_FOUND_PARTITION=/dev/sda2 RESUME_FOUND_FSTYPE=ext3 SWAP_TYPE=partition SWAP_PARTITION="" SWAP_SIZE_MIB=4096; unset BTRFS_SUBVOLUMES
+      PARTITION_SCHEME="${SCHEME:-auto}"; dialog_msgbox() { :; }; dialog_yesno() { [[ "${3:-}" == defaultno && "${SHARE:-}" == yes ]]; }
       lsblk() { case "$*" in "-lnpo PATH,FSTYPE "*) awk '{ print $1, $3 }' "${TAB}" ;; -nsrpo*) echo "/dev/sda disk" ;; esac; }
-      resume_keep_layout >/dev/null 2>&1; echo "${SWAP_TYPE}:${SWAP_PARTITION} ${FILESYSTEM}" )
+      resume_keep_layout >/dev/null 2>&1; echo "${SWAP_TYPE}:${SWAP_PARTITION}${SWAP_SIZE_MIB:+ ${SWAP_SIZE_MIB}} ${FILESYSTEM}" )
 }
-assert_eq "swap partition: the one that is there; ext3 goes under the name ext4" "partition:/dev/sda3 ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1)"
+assert_eq "swap partition: the one that is there; ext3 goes under the name ext4" "partition:/dev/sda3 4096 ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1)"
 assert_eq "none there: no swap, and not a promise of one" "none: ext4" "$(_swap sda2:ext3:R1)"
+assert_eq "two: nobody can tell which" "none: ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1 sda4:swap:S2)"
+assert_eq "next to another system it can be theirs: not without asking" "none: ext4" "$(SCHEME=dual-boot _swap sda2:ext3:R1 sda3:swap:S1)"
+assert_eq "…and used when the user says so" "partition:/dev/sda3 4096 ext4" "$(SCHEME=dual-boot SHARE=yes _swap sda2:ext3:R1 sda3:swap:S1)"
+# _read_swap <file in the installed system or -> — what is worked out from it
+_read_swap() { ( unset SWAP_TYPE; d="${T}/read-swap"; rm -rf "${d}"; mkdir -p "${d}/var"; if [[ "$1" != - ]]; then touch "${d}$1"; fi; _infer_swap_type "${d}"; echo "${SWAP_TYPE:-unknown}" ); }
+assert_eq "nothing about swap in the system: not known, and not 'none'" "unknown file" "$(_read_swap -) $(_read_swap /var/swapfile)"
+# The screen has "none" first; Enter must not lose what is known
+_first_choice() { ( SWAP_TYPE="$1"; dialog_radiolist() { shift; while [[ $# -gt 0 ]]; do if [[ "$3" == on ]]; then echo "$1" >> "${T}/on"; fi; shift 3; done; return 1; }; : > "${T}/on"
+    source "${SCRIPT_DIR}/tui/swap_config.sh"; screen_swap_config >/dev/null 2>&1 || true; paste -sd'|' "${T}/on" ); }
+assert_eq "the swap screen starts from what is known" "none partition file" "$(_first_choice "") $(_first_choice partition) $(_first_choice file)"
 assert_eq "no ESP in the config: stop" "stop" "$(_rebase _same /dev/sda2 ESP_PARTITION=)"
 
 _uuid() { ( BLKID="$1"; blkid() { echo "${BLKID}"; }; get_uuid /dev/sda2 || echo none ); }

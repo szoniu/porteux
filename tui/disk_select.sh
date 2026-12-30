@@ -264,18 +264,21 @@ _keep_resumed_disk() {
         PARTITION_SCHEME="dual-boot"
         ESP_REUSE="yes"
     fi
-    # Next to another system it is a dual-boot, whatever was guessed from the disks:
-    # only then does the boot loader look for the others
-    if declare -p DETECTED_OSES >/dev/null 2>&1; then
-        local os
-        for os in "${!DETECTED_OSES[@]}"; do
-            is_on_partition "${ROOT_PARTITION}" "${os}" && continue
-            PARTITION_SCHEME="dual-boot"
-            ESP_REUSE="yes"
-        done
-    fi
     PARTITION_SCHEME="${PARTITION_SCHEME:-auto}"
     export ROOT_PARTITION PARTITION_SCHEME ESP_PARTITION ESP_REUSE
+    scheme_from_neighbours
+
+    # Known from fstab: a preset must not turn it into something else. Not known, but
+    # this disk was divided by the auto scheme: a swap partition on it was asked for.
+    if [[ -n "${_RESUME_REMEMBERED[SWAP_TYPE]:-}" ]]; then
+        resume_recall SWAP_TYPE SWAP_SIZE_MIB
+    elif [[ -z "${SWAP_TYPE:-}${SWAP_PARTITION:-}" && "${PARTITION_SCHEME}" == "auto" ]]; then
+        local swap
+        if swap=$(_swap_next_to_root); then
+            SWAP_TYPE="partition" SWAP_PARTITION="${swap}"
+            export SWAP_TYPE SWAP_PARTITION
+        fi
+    fi
 
     dialog_msgbox "Resuming" \
         "The interrupted installation on ${disk} will be continued.\n\n\

@@ -368,6 +368,8 @@ main() {
             # First, because there may be more than one installation to choose from
             init_dialog
             try_resume_from_disk || resume_rc=$?
+            local not_looked_into=""
+            if [[ -n "${RESUME_UNREADABLE}" ]]; then not_looked_into="\n\nNot looked into, cannot be mounted: ${RESUME_UNREADABLE}"; fi
 
             case ${resume_rc} in
                 0)
@@ -376,7 +378,7 @@ main() {
                     _adopt_found_installation
                     # --non-interactive never prompts
                     [[ "${NON_INTERACTIVE:-0}" == "1" ]] || dialog_msgbox "Resume: Data Recovered" \
-                        "Found previous installation on ${RESUME_FOUND_PARTITION}.\n\nDisk: ${TARGET_DISK}\nEFI:  ${ESP_PARTITION:-?}\nHost: ${HOSTNAME:-?}" || true
+                        "Found previous installation on ${RESUME_FOUND_PARTITION}.\n\nDisk: ${TARGET_DISK}\nEFI:  ${ESP_PARTITION:-?}\nHost: ${HOSTNAME:-?}${not_looked_into}" || true
                     ;;
                 1)
                     # Only checkpoints. PorteuX leaves nothing on the disk to work the
@@ -384,7 +386,7 @@ main() {
                     # are those that were found.
                     infer_config_from_partition "${RESUME_FOUND_PARTITION}" "${RESUME_FOUND_FSTYPE}" || true
                     dialog_msgbox "Resume: Partial Recovery" \
-                        "Found checkpoints on ${RESUME_FOUND_PARTITION}, but no configuration.\n\nPlease complete the wizard and choose the same disk.\nCompleted phases will be skipped automatically." || true
+                        "Found checkpoints on ${RESUME_FOUND_PARTITION}, but no configuration.\n\nPlease complete the wizard and choose the same disk.\nCompleted phases will be skipped automatically.${not_looked_into}" || true
                     run_configuration_wizard
                     ;;
                 2)

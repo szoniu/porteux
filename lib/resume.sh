@@ -13,6 +13,8 @@ RESUME_HAS_CONFIG=0
 RESUME_FSTAB=""
 # RESUME_PROBLEM — why the search ended without an answer (code 3)
 RESUME_PROBLEM=""
+# RESUME_UNREADABLE — partitions that could not be mounted, so not looked into
+RESUME_UNREADABLE=""
 
 # --- Looking at the disks (read-only) ---
 
@@ -157,9 +159,11 @@ _copy_resume_data() {
 }
 
 # _scan_filesystems — Look at every filesystem the kernel can see right now
-# Fills _RESUME_CANDIDATES with "partition fstype" and changes nothing else.
+# $1 — limit to this device (and what is on it)
+# Fills _RESUME_CANDIDATES with "partition fstype", adds to RESUME_UNREADABLE and
+# changes nothing else.
 _scan_filesystems() {
-    local part fstype rc
+    local part fstype rc unread
     _RESUME_CANDIDATES=()
     while IFS=' ' read -r part fstype; do
         case "${fstype}" in
@@ -170,12 +174,15 @@ _scan_filesystems() {
         if findmnt -rn -o TARGET -S "${part}" 2>/dev/null | grep -x '/' >/dev/null; then continue; fi
         rc=0
         with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
+        # A container is closed again after the look, so its partition is named
+        unread="${1:-${part}}"
         if [[ ${rc} -eq 0 ]]; then
             _RESUME_CANDIDATES+=("${part} ${fstype}")
-        elif [[ ${rc} -eq 32 && " ${_RESUME_UNREADABLE:-} " != *" ${part} "* ]]; then
-            _RESUME_UNREADABLE+="${_RESUME_UNREADABLE:+ }${part}"
+        elif [[ ${rc} -eq 32 && " ${RESUME_UNREADABLE} " != *" ${unread} "* ]]; then
+            ewarn "${part} (${fstype}) cannot be mounted, so it is not known what is on it"
+            RESUME_UNREADABLE+="${RESUME_UNREADABLE:+ }${unread}"
         fi
-    done < <(lsblk -lnpo PATH,FSTYPE 2>/dev/null || true)
+    done < <(lsblk -lnpo PATH,FSTYPE "$@" 2>/dev/null || true)
     [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]
 }
 
@@ -227,7 +234,7 @@ try_resume_from_disk() {
     RESUME_HAS_CONFIG=0
     RESUME_FSTAB=""
     RESUME_PROBLEM=""
-    _RESUME_UNREADABLE=""
+    RESUME_UNREADABLE=""
 
     # Without them the scan sees no disks at all, and "nothing found" would be a lie
     local tool
@@ -244,8 +251,9 @@ try_resume_from_disk() {
     export RESUME_FOUND_PARTITION RESUME_FOUND_FSTYPE RESUME_HAS_CONFIG
 
     if [[ -z "${RESUME_FOUND_PARTITION}" ]]; then
-        if [[ -z "${RESUME_PROBLEM}" && -n "${_RESUME_UNREADABLE}" ]]; then
-            RESUME_PROBLEM="No interrupted installation was found, but these partitions could not be mounted: ${_RESUME_UNREADABLE}. If it is on one of them, check the filesystem first."
+        # "Nothing found" is an answer only about what could be looked into
+        if [[ -n "${RESUME_UNREADABLE}" ]]; then
+            RESUME_PROBLEM="${RESUME_PROBLEM:-No interrupted installation was found.} These partitions could not be mounted: ${RESUME_UNREADABLE}. If it is on one of them, check the filesystem first."
         fi
         if [[ -n "${RESUME_PROBLEM}" ]]; then return 3; fi
         ewarn "No previous installation data found on any partition"
@@ -381,9 +389,9 @@ rebase_on_found_partition() {
 # refresh_detected_oses — Look for the other systems again
 #
 # The recovered list names partitions of the first boot. Only when there was
-# one: after the auto scheme it is empty on purpose.
+# one: after the auto scheme it is empty on purpose. Without a config nobody knows.
 refresh_detected_oses() {
-    if [[ -n "${DETECTED_OSES_SERIALIZED:-}" ]]; then
+    if [[ -n "${DETECTED_OSES_SERIALIZED:-}" || "${RESUME_HAS_CONFIG:-1}" == "0" ]]; then
         WINDOWS_DETECTED=0
         detect_esp
         detect_installed_oses
@@ -393,6 +401,28 @@ refresh_detected_oses() {
         LINUX_DETECTED=0
     fi
     deserialize_detected_oses
+    scheme_from_neighbours
+}
+
+# scheme_from_neighbours — Another system on the disk of the root means dual-boot
+#
+# The auto scheme erases the whole disk, so it cannot have been that one. One on
+# another disk says nothing about how this disk was divided.
+scheme_from_neighbours() {
+    [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] && declare -p DETECTED_OSES >/dev/null 2>&1 || return 0
+    local part disk
+    disk=$(whole_disk_of "${ROOT_PARTITION:-}")
+    for part in "${!DETECTED_OSES[@]}"; do
+        # The half-installed system is not "another system"
+        if is_on_partition "${ROOT_PARTITION:-}" "${part}"; then continue; fi
+        if same_device "$(whole_disk_of "${part}")" "${disk}"; then
+            PARTITION_SCHEME="dual-boot"
+            ESP_REUSE="yes"
+            export PARTITION_SCHEME ESP_REUSE
+            return 0
+        fi
+    done
+    return 0
 }
 
 # --- The wizard opened by --resume (porteux#7) ---
@@ -416,7 +446,7 @@ declare -gA _RESUME_REMEMBERED=()
 resume_remember() {
     local var
     _RESUME_REMEMBERED=()
-    for var in ESP_PARTITION ESP_REUSE SWAP_PARTITION PARTITION_SCHEME; do
+    for var in ESP_PARTITION ESP_REUSE SWAP_TYPE SWAP_SIZE_MIB SWAP_PARTITION PARTITION_SCHEME; do
         if [[ -n "${!var+x}" ]]; then _RESUME_REMEMBERED["${var}"]="${!var}"; fi
     done
 }
@@ -435,22 +465,38 @@ resume_recall() {
     done
 }
 
+# _swap_next_to_root — The swap partition on the disk being resumed
+# Returns 1 when there is none, or more than one and nobody can tell which.
+_swap_next_to_root() {
+    local found
+    found=$(lsblk -lnpo PATH,FSTYPE "$(resume_disk)" 2>/dev/null | awk '$2 == "swap" { print $1 }') || found=""
+    [[ -n "${found}" && "${found}" != *$'\n'* ]] || return 1
+    echo "${found}"
+}
+
 # resume_keep_layout — What is on the disk decides, not what the wizard asked
 # The filesystem screens know nothing about an existing installation.
 resume_keep_layout() {
+    # "Swap partition" chosen in the wizard means the one that is there: nothing is
+    # partitioned any more, and without a name the system was left without swap. Next
+    # to another system it can be theirs, so there it takes a "yes".
+    if [[ "${SWAP_TYPE:-}" == "partition" && -z "${SWAP_PARTITION:-}" ]]; then
+        local swap
+        if swap=$(_swap_next_to_root) && { [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] || \
+            dialog_yesno "Swap Partition" \
+                "${swap} is the only swap partition on $(resume_disk).\nAnother system on this disk may be using it.\n\nUse it for this one as well?" "defaultno"; }; then
+            SWAP_PARTITION="${swap}"
+        else
+            SWAP_PARTITION="" SWAP_TYPE="none" SWAP_SIZE_MIB=""
+            dialog_msgbox "No Swap Partition" \
+                "No partition will be created now, and there is none on\n$(resume_disk) to use for swap. The installation goes on without it;\nto have swap, go back and choose a file." || true
+        fi
+        export SWAP_PARTITION SWAP_TYPE SWAP_SIZE_MIB
+    fi
+
     FILESYSTEM="${RESUME_FOUND_FSTYPE}"
     # The same driver mounts both, and the installer knows only this name
     if [[ "${FILESYSTEM}" == "ext3" ]]; then FILESYSTEM="ext4"; fi
-    # "Swap partition" chosen again in the wizard means the one that is there
-    if [[ "${SWAP_TYPE:-}" == "partition" && -z "${SWAP_PARTITION:-}" ]]; then
-        SWAP_PARTITION=$(lsblk -lnpo PATH,FSTYPE "$(resume_disk)" 2>/dev/null | awk '$2 == "swap" { print $1 }') || SWAP_PARTITION=""
-        if [[ -z "${SWAP_PARTITION}" || "${SWAP_PARTITION}" == *$'\n'* ]]; then
-            ewarn "No single swap partition on $(resume_disk) — going on without swap"
-            SWAP_PARTITION=""
-            SWAP_TYPE="none"
-        fi
-        export SWAP_PARTITION SWAP_TYPE
-    fi
     export FILESYSTEM
 }
 

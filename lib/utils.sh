@@ -663,8 +663,7 @@ _infer_swap_type() {
         return 0
     fi
 
-    SWAP_TYPE="none"
-    export SWAP_TYPE
+    # Nothing in the system says "none", so it is only not known: the wizard asks
 }
 
 # _infer_partition_scheme — Determine if auto or dual-boot

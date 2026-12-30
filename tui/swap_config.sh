@@ -3,11 +3,12 @@
 source "${LIB_DIR}/protection.sh"
 
 screen_swap_config() {
-    local choice
+    local choice current="${SWAP_TYPE:-none}" none="off" partition="off" file="off"
+    case "${current}" in partition) partition="on" ;; file) file="on" ;; *) none="on" ;; esac
     choice=$(dialog_radiolist "Swap Configuration" \
-        "none"      "No swap (PorteuX is lightweight)"         "on" \
-        "partition" "Swap partition (traditional disk swap)"    "off" \
-        "file"      "Swap file on root partition"              "off") || return ${TUI_BACK}
+        "none"      "No swap (PorteuX is lightweight)"         "${none}" \
+        "partition" "Swap partition (traditional disk swap)"    "${partition}" \
+        "file"      "Swap file on root partition"              "${file}") || return ${TUI_BACK}
 
     export SWAP_TYPE="${choice}"
     einfo "Swap type: ${SWAP_TYPE}"
