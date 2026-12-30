@@ -153,7 +153,7 @@ _btrfs_mounts() {
 # Initrd PorteuX montuje partycję bez subvol= i szuka /porteux na samej górze.
 # Dane w @ zainstalowałyby się poprawnie i nigdy nie wystartowały.
 assert_eq "btrfs: root na samej górze, bez subwolumenów" \
-    "mount /dev/fake2 T" "$(_btrfs_mounts 0 | head -1)"
+    "mount /dev/fake2 T|mount --make-private T" "$(_btrfs_mounts 0 | head -1)"
 
 # PorteuX 3.0 startuje GRUB-em, który czyta tylko FAT, ext i ISO. Jądro zostawione
 # na btrfs albo xfs kończyło rozruch na znaku zachęty "grub>".

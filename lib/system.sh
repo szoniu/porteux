@@ -298,6 +298,13 @@ fi
 # Ensure dirs useradd touches actually exist (PorteuX module trims some).
 mkdir -p /var/spool/mail /var/mail 2>/dev/null || true
 
+# No marker: this is the first boot, or the power went out during it. What useradd and
+# chpasswd were just writing is still there then: a copy of the password hashes, and a
+# lock that would stop them now.
+for f in passwd shadow group gshadow subuid subgid; do
+    rm -f /etc/$f.cio?????? /etc/$f+ /etc/$f.[0-9]* /etc/$f.lock
+done
+
 SETUPEOF
 
     # Set root password
@@ -315,27 +322,41 @@ SETUPEOF
     if [[ -n "${user_name}" && -n "${user_hash}" ]]; then
         cat >> "${firstboot_dir}/rc.porteux-setup" <<SETUPEOF
 echo "creating user ${user_name} (requested groups: ${user_groups})..."
-if /usr/bin/id ${user_name} >/dev/null 2>&1; then
-    echo "  already exists"
-else
-    # Filter to groups that actually exist. Distros differ (Slackware has no
-    # 'storage'/'network' groups, Void has no 'plugdev', ...); one missing
-    # group makes useradd refuse the whole call (exit 6).
-    real_groups=""
-    for g in \$(echo "${user_groups}" | tr ',' ' '); do
-        if /usr/bin/getent group "\$g" >/dev/null 2>&1; then
-            real_groups="\${real_groups:+\$real_groups,}\$g"
-        else
-            echo "  skipping non-existent group: \$g"
-        fi
-    done
-    echo "  effective groups: \${real_groups:-<none>}"
+# Filter to groups that actually exist. Distros differ (Slackware has no
+# 'storage'/'network' groups, Void has no 'plugdev', ...); one missing
+# group makes useradd refuse the whole call (exit 6).
+real_groups=""
+for g in \$(echo "${user_groups}" | tr ',' ' '); do
+    if /usr/bin/getent group "\$g" >/dev/null 2>&1; then
+        real_groups="\${real_groups:+\$real_groups,}\$g"
+    else
+        echo "  skipping non-existent group: \$g"
+    fi
+done
+echo "  effective groups: \${real_groups:-<none>}"
+uid=\$(/usr/bin/id -u ${user_name} 2>/dev/null)
+if [ -z "\$uid" ]; then
     if [ -n "\$real_groups" ]; then
         /usr/sbin/useradd -m -G "\$real_groups" -s /bin/bash "${user_name}"
     else
         /usr/sbin/useradd -m -s /bin/bash "${user_name}"
     fi
     echo "  useradd rc=\$?"
+elif [ "\$uid" -ge 1000 ] && [ "\$uid" -lt 60000 ]; then
+    # Perhaps half-made: useradd writes /etc/passwd first, the group and /home after it
+    echo "  already exists, completing it"
+    gid=\$(/usr/bin/id -g ${user_name})
+    /usr/bin/getent group "\$gid" >/dev/null 2>&1 || /usr/sbin/groupadd -g "\$gid" ${user_name}
+    [ -z "\$real_groups" ] || /usr/sbin/usermod -a -G "\$real_groups" ${user_name}
+    home=\$(/usr/bin/getent passwd ${user_name} | cut -d: -f6)
+    if [ -n "\$home" ]; then
+        mkdir -p "\$home"
+        [ -n "\$(ls -A "\$home")" ] || cp -a /etc/skel/. "\$home/"
+        chown -R ${user_name}:"\$gid" "\$home" && chmod 700 "\$home"
+        echo "  home rc=\$?"
+    fi
+else
+    echo "  already exists, an account of the system"
 fi
 echo "setting password for ${user_name}..."
 echo '${user_name}:${user_hash}' | /usr/sbin/chpasswd -e
