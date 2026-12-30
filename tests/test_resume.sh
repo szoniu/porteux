@@ -168,8 +168,23 @@ _half() {
 assert_eq "it cannot be read, and the user knows it is ours: replayed, then found" "ask:Not Shut Down Properly:defaultno => 0 /dev/sda1 replayed" "$(_half yes)"
 assert_eq "…or that it is another system: left alone, and named" "ask:Not Shut Down Properly:defaultno => 3 none untouched, named" "$(_half no)"
 assert_eq "…nobody there to ask: the same" " => 3 none untouched, named" "$(_half yes 1)"
-assert_eq "…asked about by the name the user knows, not by the one of the open container" "/dev/sda9 (xfs) was not shut down properly, and as it is it cannot be read." \
+assert_eq "…asked about by the name the user knows, not by the one of the open container" "/dev/sda9 (xfs) was not shut down properly, so not everything on it can be seen." \
     "$(DRY_RUN=0 NON_INTERACTIVE=0; dialog_yesno() { printf '%b\n' "$2" | head -1 >&2; return 1; }; _replay_journal /dev/mapper/x xfs /dev/sda9 2>&1 || true)"
+# Seen without its journal the partition is whole, and there is nothing of ours on it. Is that true?
+# _dirty <answer> [checkpoints seen as well] — the second partition of the disk is dirty
+_dirty() {
+    ( _reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; _install sda1 "" 1; mv "${DEV}/sda1" "${T}/in-journal"; mkdir -p "${DEV}/sda1" "${DEV}/sda2"; [[ -z "${SEEN:-}" ]] || mkdir -p "${DEV}/sda1${CHECKPOINT_DIR_SUFFIX}"; [[ -z "${OTHER:-}" ]] || _install sda2 "" 1
+      : > "${T}/said"; NON_INTERACTIVE="${2:-0}" DRY_RUN=0 ANSWER="$1"
+      journal_knows_more() { [[ "$1" == /dev/sda1 && ! -d "${DEV}/sda1/done" ]]; }
+      _replay_journal() { [[ "${NON_INTERACTIVE}" != 1 ]] || return 1; echo "ask:$1" >> "${T}/said"; [[ "${ANSWER}" == yes ]] || return 1; rm -rf "${DEV}/sda1"; mv "${T}/in-journal" "${DEV}/sda1"; mkdir -p "${DEV}/sda1/done"; }
+      rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?
+      echo "$(paste -sd'|' "${T}/said") => ${rc} ${RESUME_FOUND_PARTITION:-none}$(grep -o 'cannot be seen without changing them: /dev/sda1' <<< "${RESUME_PROBLEM}" | sed 's/.*/, named/')"; rm -rf "${T}/in-journal" )
+}
+assert_eq "nothing seen on a partition that was not shut down properly: asked before that is the answer" "ask:/dev/sda1 => 0 /dev/sda1" "$(_dirty yes)"
+assert_eq "…it is of another system: left alone, and named instead of \"nothing found\"" "ask:/dev/sda1 => 3 none, named" "$(_dirty no)"
+assert_eq "…nobody to ask: the same" " => 3 none, named" "$(_dirty yes 1)"
+assert_eq "…a finished installation of ours is there: no question" " => 2 none" "$(SEEN=1 _dirty yes)"
+assert_eq "…ours was found on another partition: no question" " => 0 /dev/sda2" "$(OTHER=1 _dirty yes)"
 # A dry run writes nothing at all, and a mount with the journal writes
 _dry() { ( _reset; _disk sda sda1:ext4:R1; _install sda1 "" 1; : > "${T}/mounts"; DRY_RUN="$1"
            eval "$(declare -f mount | sed '1s/mount/_mount/')"; mount() { echo "$*" | cut -d' ' -f1-3 >> "${T}/mounts"; _mount "$@"; }

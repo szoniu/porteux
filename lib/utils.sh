@@ -262,6 +262,8 @@ mount_untouched() {
     esac
     if [[ ${rc} -eq 0 ]]; then
         mount -o "${opts}${4:+,$4}" "$1" "$3" 2>/dev/null || rc=$?
+        # Before Linux 5.9 it was called so
+        if [[ ${rc} -ne 0 && "$2" == "btrfs" ]]; then rc=0; mount -o "ro,nologreplay${4:+,$4}" "$1" "$3" 2>/dev/null || rc=$?; fi
         # mount(8) looks for ntfs3 only, and the driver in the kernel of PorteuX is ntfs
         if [[ ${rc} -ne 0 && "$2" == "ntfs" ]]; then rc=0; mount -t ntfs -o "${opts}" "$1" "$3" 2>/dev/null || rc=$?; fi
     fi
@@ -288,6 +290,26 @@ journal_is_empty() {
     mount_untouched "$1" "" "$3" || return 1
     # Still open from the look before, it was not asked anything
     release_untouched "$3"
+}
+
+# fstype_on <partition> [what it is said to be] — The filesystem it has now
+# blkid of busybox knows no options and prints a whole line: that is no answer.
+fstype_on() {
+    local real
+    real=$(blkid -p -s TYPE -o value "$1" 2>/dev/null) || real=""
+    if [[ "${real}" =~ ^[A-Za-z0-9_]+$ ]]; then echo "${real}"; else echo "${2:-}"; fi
+}
+
+# journal_knows_more <partition> <fstype> — Can there be files a look without the journal
+# does not show? Then "nothing is there" is not true yet.
+journal_knows_more() {
+    local dir rc=0
+    # Whoever has mounted it has replayed the journal
+    if _device_in_use "$1"; then return 1; fi
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/journal.XXXXXX") || return 0
+    journal_is_empty "$1" "$2" "${dir}" || rc=$?
+    rmdir "${dir}" 2>/dev/null || true
+    [[ ${rc} -ne 0 ]]
 }
 
 # release_untouched <dir> — Unmount it and let the device be written to again
@@ -333,6 +355,14 @@ _device_in_use() {
     local name sys="${SYSFS_ROOT:-/sys}"
     findmnt -rn -S "$1" >/dev/null 2>&1 && return 0
     name=$(readlink -f "$1") || return 1
+    # A small live system may not have findmnt, and that is not "not mounted": a device
+    # made read-only under its user loses what they write
+    if ! command -v findmnt >/dev/null 2>&1; then
+        local dev rest
+        while read -r dev rest; do
+            if [[ "${dev}" == /dev/* && "$(readlink -f "${dev}")" == "${name}" ]]; then return 0; fi
+        done < "${PROC_MOUNTS:-/proc/mounts}"
+    fi
     name="${name##*/}"
     compgen -G "${sys}/fs/btrfs/*/devices/${name}" >/dev/null || compgen -G "${sys}/class/block/${name}/holders/*" >/dev/null
 }

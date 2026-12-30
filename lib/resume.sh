@@ -69,7 +69,7 @@ _is_half_written() {
 _replay_journal() {
     [[ "${NON_INTERACTIVE:-0}" != "1" && "${DRY_RUN:-0}" != "1" ]] || return 1
     dialog_yesno "Not Shut Down Properly" \
-        "${3:-$1} ($2) was not shut down properly, and as it is it cannot be read.\n\nIs the interrupted installation on it? Then its journal has to be\nreplayed, and that writes to the partition.\n\nNo = another system is on it, perhaps a hibernated one. It is left alone." "defaultno" || return 1
+        "${3:-$1} ($2) was not shut down properly, so not everything on it can be seen.\n\nIs the interrupted installation on it? Then its journal has to be\nreplayed, and that writes to the partition.\n\nNo = another system is on it, perhaps a hibernated one. It is left alone." "defaultno" || return 1
     local mp rc=0
     mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 1
     RESUME_CHANGED="Only the journal of ${3:-$1} was replayed, as you have allowed."
@@ -110,9 +110,7 @@ with_installed_root() {
     fi
 
     # The options go by the filesystem, so by the one it has, not by what a config calls it
-    local real
-    real=$(blkid -p -s TYPE -o value "${part}" 2>/dev/null) || real=""
-    fstype="${real:-${fstype}}"
+    fstype=$(fstype_on "${part}" "${fstype}")
     mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 32
     if ! _mount_installed_root "${part}" "${fstype}" "${mp}"; then
         rmdir "${mp}" 2>/dev/null || true
@@ -200,12 +198,13 @@ _copy_resume_data() {
 # _scan_filesystems — Look at every filesystem the kernel can see right now
 # Fills _RESUME_CANDIDATES with "partition fstype", adds to RESUME_UNREADABLE and
 # changes nothing else.
+# shellcheck disable=SC2120  # as in the other installers, where one container is looked at
 _scan_filesystems() {
-    local part fstype rc entry
-    local -a list=()
+    local part fstype rc unread entry
+    local -a list=() dirty=()
     _RESUME_CANDIDATES=()
     # First the whole list: a question asked in the loop must not read from it
-    readarray -t list < <(lsblk -lnpo PATH,FSTYPE 2>/dev/null || true)
+    readarray -t list < <(lsblk -lnpo PATH,FSTYPE "$@" 2>/dev/null || true)
     for entry in "${list[@]}"; do
         read -r part fstype <<< "${entry}"
         case "${fstype}" in
@@ -221,15 +220,34 @@ _scan_filesystems() {
             rc=0
             with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
         fi
+        # A container is closed again after the look, so its partition is named
+        unread="${1:-${part}}"
         if [[ ${rc} -eq 0 ]]; then
             _RESUME_CANDIDATES+=("${part} ${fstype}")
-        elif [[ ${rc} -eq 32 && " ${RESUME_UNREADABLE} " != *" ${part} "* ]]; then
+        elif [[ ${rc} -eq 1 ]] && ! with_installed_root "${part}" "${fstype}" _has_our_checkpoints && journal_knows_more "${part}" "${fstype}"; then
+            dirty+=("${part} ${fstype} ${unread}")
+        elif [[ ${rc} -eq 32 && " ${RESUME_UNREADABLE} " != *" ${unread} "* ]]; then
             ewarn "${part} (${fstype}) cannot be mounted, so it is not known what is on it"
-            RESUME_UNREADABLE+="${RESUME_UNREADABLE:+ }${part}"
+            RESUME_UNREADABLE+="${RESUME_UNREADABLE:+ }${unread}"
+        fi
+    done
+    if [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]; then return 0; fi
+
+    # Nothing was seen. Before that is the answer: a partition that was not shut down
+    # properly can have the checkpoints in its journal only.
+    for entry in "${dirty[@]}"; do
+        read -r part fstype unread <<< "${entry}"
+        if _replay_journal "${part}" "${fstype}" "${unread}"; then
+            if with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)"; then _RESUME_CANDIDATES+=("${part} ${fstype}"); fi
+        elif [[ " ${RESUME_DIRTY:-} " != *" ${unread} "* ]]; then
+            RESUME_DIRTY+="${RESUME_DIRTY:+ }${unread}"
         fi
     done
     [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]
 }
+
+# _has_our_checkpoints <root directory> — Finished ones too: then nothing has to be looked for
+_has_our_checkpoints() { [[ -d "$1${CHECKPOINT_DIR_SUFFIX}" ]]; }
 
 # _describe_installation — One line about an installation, for the menu
 _describe_installation() {
@@ -281,6 +299,7 @@ try_resume_from_disk() {
     RESUME_PROBLEM=""
     RESUME_UNREADABLE=""
     RESUME_CHANGED="Nothing was changed."
+    RESUME_DIRTY=""
 
     # Without them the scan sees no disks at all, and "nothing found" would be a lie
     local tool
@@ -306,6 +325,9 @@ try_resume_from_disk() {
         # "Nothing found" is an answer only about what could be looked into
         if [[ -n "${RESUME_UNREADABLE}" ]]; then
             RESUME_PROBLEM="${RESUME_PROBLEM:-No interrupted installation was found.} These partitions could not be mounted: ${RESUME_UNREADABLE}. If it is on one of them, check the filesystem first."
+        fi
+        if [[ -n "${RESUME_DIRTY}" ]]; then
+            RESUME_PROBLEM="${RESUME_PROBLEM:-No interrupted installation was found.} These partitions were not shut down properly, and what was written to them last cannot be seen without changing them: ${RESUME_DIRTY}. If it is on one of them, run --resume again and say so."
         fi
         if [[ -n "${RESUME_PROBLEM}" ]]; then return 3; fi
         ewarn "No previous installation data found on any partition"

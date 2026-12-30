@@ -309,11 +309,16 @@ _refuse_used_root() {
     if [[ "${1:-}" == "mounted" ]]; then
         file=$(_first_file "${MOUNTPOINT}")
     else
+        # Closed, it is looked into when it is open and mounted
+        if [[ "$(fstype_on "${ROOT_PARTITION}")" == "crypto_LUKS" ]]; then return 0; fi
         file=$(with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _first_file) || rc=$?
         # Not readable is not empty: mounting it for the installation would replay the
         # journal of a system that is perhaps only hibernated
         if [[ ${rc} -eq 32 ]]; then
             die "${ROOT_PARTITION} cannot be looked into, so it is not clear whether a system is on it. Nothing was changed. Format the partition, or mount it once by hand."
+        fi
+        if [[ -z "${file}" ]] && journal_knows_more "${ROOT_PARTITION}" "$(fstype_on "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}")"; then
+            die "${ROOT_PARTITION} was not shut down properly, so it is not clear what is on it. Nothing was changed. Format the partition, or mount it once by hand."
         fi
     fi
     [[ -n "${file}" ]] || return 0
