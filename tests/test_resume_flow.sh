@@ -51,6 +51,20 @@ rc=0; out=$(bash "${SCRIPT_DIR}/install.sh" --resume --config "${T}/mine.conf" 2
 assert_eq "--resume with --config is refused" "1 mine" "${rc} $(cat "${T}/mine.conf")"
 assert_contains "…with a reason" "cannot be combined with --config" "${out}"
 
+echo "=== --install does not take a config somebody else has left in /tmp ==="
+# Not run as code any more, it could still name the disk to erase and the password of root
+foreign="${T}/foreign.conf"; printf '%s\n' "KEYMAP='pl'" > "${foreign}"
+if [[ ${EUID} -eq 0 ]]; then chown 65534 "${foreign}"; else foreign=/etc/hostname; fi
+_install_with() {
+    { CONFIG_FILE="$1" _installer 'config_load() { echo "LOADED $1"; exit 0; }; main "$@"' --install --dry-run "${@:2}" || true; } |
+        grep -oE 'LOADED .*|belongs to another user' | paste -sd' ' -
+}
+assert_eq "a file of another user is refused" "belongs to another user" "$(_install_with "${foreign}")"
+ln -s "${T}/mine.conf" "${T}/link.conf"
+assert_eq "a link is refused" "belongs to another user" "$(_install_with "${T}/link.conf")"
+assert_eq "one's own is taken" "LOADED ${T}/mine.conf" "$(_install_with "${T}/mine.conf")"
+assert_eq "any file given by --config is taken" "LOADED ${foreign}" "$(_install_with "${T}/mine.conf" --config "${foreign}")"
+
 echo "=== The ISO is known before the disk is touched ==="
 # Only the wizard asked for its address. --install with a config that names none
 # partitioned the disk and stopped at the download.

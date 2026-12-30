@@ -537,7 +537,14 @@ tail -f /tmp/porteux-installer.log
 - `lib/constants.sh` uses `: "${VAR:=default}"` instead of `readonly` so tests can override
 - `lib/protection.sh` checks `$_PORTEUX_INSTALLER` — tests must export this
 - `config_save` uses `${VAR@Q}` (bash 4.4+), creates files with `umask 077`
-- `config_load` sources a filtered temp file (only known CONFIG_VARS)
+- `config_load` sources only what `_config_plain_lines` lets through: known CONFIG_VARS whose VALUE is plain text as well
+  (`'…'`, `$'…'`, `"…"` with nothing to expand, a plain word). One other line and nothing of the file is loaded. Checking
+  the name alone ran `HOSTNAME=x$(…)` from a file anybody could have put in `/tmp` (porteux#8)
+- **Plain text can still run later**, so `_config_values_fit` looks at the values too: bash works out `a[$(…)]` in
+  `[[ x -le 0 ]]`, and `rc.porteux-setup`, `lang.sh` and `rc.keymap` are shell scripts root runs in the installed system. A new
+  numeric variable goes on its list of sizes, one written into a script or on the kernel command line without quotes on the
+  list of plain words, a new free-text one on the list of exceptions. `validate_config` asks the same function
+- `--install` without `--config` takes `/tmp/porteux-installer.conf` only when it belongs to the user running it
 - Files in lib/ are NEVER executed directly — always sourced
 - **No chroot**: Unlike Void/Gentoo/Chimera installers, PorteuX never enters the installed system
 - **ISO extraction, not package installation**: The system is pre-built; we just copy it

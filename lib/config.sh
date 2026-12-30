@@ -37,6 +37,88 @@ config_save() {
     einfo "Configuration saved to ${file}"
 }
 
+# _config_plain_lines <file> — Its assignments to known variables, safe to source
+#
+# The file can be somebody else's (a preset, or a fixed name in /tmp) and the installer
+# runs as root, so the value must be text and nothing else: what config_save writes ('…'
+# and $'…'), "…" with nothing to expand in it, or a plain word. Checking the name alone
+# let HOSTNAME=x$(command) through (porteux#8). Returns 1 when any line is not like that.
+#
+# Blank means space and tab here, not [[:space:]]: to bash a CR is part of the word, so
+# after it "#" starts no comment. Comments are not passed on at all.
+_config_plain_lines() {
+    local file="$1" line name bad=0 line_num=0
+    local q="'" value assignment
+    value="([[:alnum:]_@%+=:,./^-]|\\\\${q}|${q}[^${q}]*${q}|[\$]${q}([^${q}\\\\]|\\\\.)*${q}|\"[^\"\$\`\\\\]*\")*"
+    assignment="^[ "$'\t'"]*(export[ "$'\t'"]+)?([A-Z_][A-Z0-9_]*)=(${value})([ "$'\t'"]+#.*)?[ "$'\t'"]*\$"
+
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        (( line_num++ )) || true
+        line="${line%$'\r'}"     # a file saved on Windows
+        if [[ "${line}" =~ ^[[:space:]]*(#|$) ]]; then continue; fi
+
+        name="${line#"${line%%[![:space:]]*}"}"
+        if [[ "${name}" =~ ^export[[:space:]]+(.*)$ ]]; then name="${BASH_REMATCH[1]}"; fi
+        name="${name%%[!A-Za-z0-9_]*}"
+        if [[ " ${CONFIG_VARS[*]} " != *" ${name} "* ]]; then
+            ewarn "Unknown variable at line ${line_num}: ${name} (skipping)"
+        elif [[ "${line}" =~ ${assignment} ]]; then
+            # set -e is off here, and /tmp can be full
+            printf '%s=%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || bad=1
+        else
+            eerror "Line ${line_num} of ${file}: the value of ${name} is not plain text. Write it in single quotes, without \$( ) and variables"
+            bad=1
+        fi
+    done < "${file}"
+    return "${bad}"
+}
+
+# _config_values_fit <plain lines> — Do the values stay text where they are used?
+#
+# Sizes are compared as numbers, and bash works those out, a command in an index
+# included. The login, the locale and the keymap are written without quotes into
+# scripts that root runs in the installed system (rc.porteux-setup, lang.sh, rc.keymap),
+# and the login and the panel settings go on the kernel command line, where a space
+# starts another parameter: one plain word. Devices and the address of the ISO end up in
+# commands, where "-" at the start would be an option. A hash goes to chpasswd as 'user:hash', where
+# a second line would set the password of root. Everything else: nothing a shell would
+# act on. Free text (names of devices) never gets into such a place.
+_config_values_fit() (
+    bad=0
+    # shellcheck disable=SC1090  # assignments of plain text only, and in a subshell
+    source "$1" || exit 1
+    LC_ALL=C    # A-Z are those 26 letters
+    while IFS='=' read -r name _; do
+        value="${!name}"
+        case "${name}" in
+            SWAP_SIZE_MIB|SHRINK_NEW_SIZE_MIB|PERSISTENCE_SIZE_MIB)
+                if [[ "${value}" =~ ^(0|[1-9][0-9]*)?$ ]]; then continue; fi
+                eerror "${name} has to be a number" ;;
+            *_PASSWORD_HASH)
+                if [[ "${value}" =~ ^[]A-Za-z0-9./\$=,\!*_[-]*$ ]]; then continue; fi
+                eerror "${name} has to be a password hash" ;;
+            TARGET_DISK|*_PARTITION)
+                if [[ "${value}" =~ ^(/dev/[A-Za-z0-9_./:+@=-]+)?$ ]]; then continue; fi
+                eerror "${name} has to be a device in /dev" ;;
+            ISO_URL)
+                if [[ "${value}" =~ ^([a-z]+://[^\ \$\`\"\\\'[:cntrl:]]+)?$ ]]; then continue; fi
+                eerror "${name} has to be an address: https://..." ;;
+            TIMEZONE)
+                if [[ "${value}" =~ ^([A-Za-z][A-Za-z0-9_+/-]*)?$ ]]; then continue; fi
+                eerror "${name} has to be a time zone, like Europe/Warsaw" ;;
+            USERNAME|LOCALE|KEYMAP|UMPC_PANEL_ORIENTATION|UMPC_VIDEO_CONNECTOR|UMPC_FBCON_ROTATE)
+                if [[ "${value}" =~ ^([A-Za-z0-9_][A-Za-z0-9_.@-]*)?$ ]]; then continue; fi
+                eerror "${name} has to be one plain word" ;;
+            DETECTED_OSES_SERIALIZED|*_DEVICE_NAME|*_MODEL|UMPC_VENDOR)
+                continue ;;
+            *)  if [[ "${value}" != *[\$\`\"\\\'[:cntrl:]]* ]]; then continue; fi
+                eerror "${name} must not contain quotes, \$, \`, \\ or control characters" ;;
+        esac
+        bad=1
+    done < "$1"
+    exit "${bad}"
+)
+
 # config_load — Load configuration from file
 config_load() {
     local file="${1:-${CONFIG_FILE}}"
@@ -45,42 +127,20 @@ config_load() {
         eerror "Configuration file not found: ${file}"
         return 1
     fi
+    if [[ ! -r "${file}" ]]; then
+        eerror "Configuration file cannot be read: ${file}"
+        return 1
+    fi
 
-    # Build a filtered file with only known CONFIG_VARS assignments
+    # Only what has passed the check is sourced, and nothing of the file is taken when
+    # a single line has not: half a configuration is worse than none.
     local safe_file
-    safe_file=$(mktemp "${TMPDIR:-/tmp}/porteux-config-safe.XXXXXX")
-
-    local line_num=0
-    while IFS= read -r line; do
-        (( line_num++ )) || true
-        # Pass through comments and empty lines
-        if [[ "${line}" =~ ^[[:space:]]*# ]] || [[ "${line}" =~ ^[[:space:]]*$ ]] || [[ "${line}" =~ ^#! ]]; then
-            echo "${line}" >> "${safe_file}"
-            continue
-        fi
-
-        # Must be a known variable assignment
-        local var_name
-        var_name="${line%%=*}"
-        var_name="${var_name%%[[:space:]]*}"
-
-        local found=0
-        local known_var
-        for known_var in "${CONFIG_VARS[@]}"; do
-            if [[ "${var_name}" == "${known_var}" ]]; then
-                found=1
-                break
-            fi
-        done
-
-        if [[ ${found} -eq 0 ]]; then
-            ewarn "Unknown variable at line ${line_num}: ${var_name} (skipping)"
-            continue
-        fi
-        echo "${line}" >> "${safe_file}"
-    done < "${file}"
-
-    # Source the filtered file (only known variables)
+    safe_file=$(mktemp "${TMPDIR:-/tmp}/porteux-config-safe.XXXXXX") || return 1
+    if ! _config_plain_lines "${file}" > "${safe_file}" || ! _config_values_fit "${safe_file}"; then
+        rm -f "${safe_file}"
+        eerror "Nothing was loaded from ${file}"
+        return 1
+    fi
     # shellcheck disable=SC1090
     source "${safe_file}"
     rm -f "${safe_file}"
@@ -209,6 +269,16 @@ validate_config() {
     if [[ -n "${LOCALE:-}" ]] && \
        [[ ! "${LOCALE}" =~ ^[a-z]{2}_[A-Z]{2}\.UTF-8$ ]]; then
         errors+=("LOCALE='${LOCALE}' — must match xx_XX.UTF-8 format")
+    fi
+
+    # The rules of config_load: what is saved now has to load again for --resume
+    local plain problem
+    if plain=$(mktemp "${TMPDIR:-/tmp}/porteux-config-safe.XXXXXX"); then
+        config_dump > "${plain}"
+        while IFS= read -r problem; do
+            errors+=("${problem#\[ERROR\] }")
+        done < <(_config_values_fit "${plain}" 2>&1)
+        rm -f "${plain}"
     fi
 
     # --- Block device checks (skip in DRY_RUN) ---

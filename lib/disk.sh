@@ -272,7 +272,8 @@ disk_plan_shrink() {
             ;;
         btrfs)
             disk_plan_add "Shrink btrfs filesystem on ${part}" \
-                bash -c "mkdir -p /mnt/porteux-shrink-tmp && mount ${part} /mnt/porteux-shrink-tmp && btrfs filesystem resize ${new_size}M /mnt/porteux-shrink-tmp && umount /mnt/porteux-shrink-tmp"
+                bash -c 'mkdir -p "$1" && mount "$2" "$1" && btrfs filesystem resize "$3" "$1" && umount "$1"' \
+                _ /mnt/porteux-shrink-tmp "${part}" "${new_size}M"
             ;;
     esac
 
