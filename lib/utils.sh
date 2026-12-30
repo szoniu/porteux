@@ -350,15 +350,16 @@ checkpoint_set() {
         if [[ -d "${MOUNTPOINT}/boot/efi" ]]; then sync -f "${MOUNTPOINT}/boot/efi" 2>/dev/null || true; fi
     fi
     touch "${CHECKPOINT_DIR}/${name}"
+    checkpoint_settle
     einfo "Checkpoint set: ${name}"
 }
 
 # checkpoint_settle — Put the checkpoints in their place on the disk, not only in the journal
 #
 # --resume looks for an interrupted installation without replaying a journal
-# (mount_untouched). Called once the `disks` phase is noted: from then on there is
-# something to find. xfs keeps what sync has written in the journal for up to half a
-# minute; freezing it puts everything in its place.
+# (mount_untouched). xfs keeps what sync has written in the journal for up to half a
+# minute; freezing it puts everything in its place. After every checkpoint: the directory
+# with them has just changed, and half a change cannot be read at all (void#57).
 checkpoint_settle() {
     [[ "${DRY_RUN:-0}" != "1" ]] || return 0
     sync -f "${CHECKPOINT_DIR}" 2>/dev/null || sync

@@ -35,9 +35,45 @@ _mount_installed_root() {
     else
         mount_untouched "${part}" "${fstype}" "${mp}" || return 1
     fi
-    _is_resumable "$(get_uuid "${part}" || true)" "${mp}" || return 0
+    if ! _is_resumable "$(get_uuid "${part}" || true)" "${mp}"; then
+        _is_half_written "${mp}" || return 0
+        _NEEDS_JOURNAL="${part}"
+        release_untouched "${mp}" || true
+        return 1
+    fi
     release_untouched "${mp}" || return 1
     mount -o "ro${subvol}" "${part}" "${mp}" 2>/dev/null
+}
+
+# _NEEDS_JOURNAL — the partition _mount_installed_root could not read without its journal
+_NEEDS_JOURNAL=""
+
+# _is_half_written — Can the way to our checkpoints not be read in the root directory $1?
+#
+# Without its journal xfs is as it was in the middle of a change: a directory can be there
+# and end with an error when it is opened. That is not "there is nothing" (void#57).
+_is_half_written() {
+    local path error
+    for path in "$1" "$1/tmp" "$1${CHECKPOINT_DIR_SUFFIX}"; do
+        error=$(LC_ALL=C ls -A "${path}" 2>&1 >/dev/null) && continue
+        [[ "${error}" != *"No such file"* && "${error}" != *"ot a directory"* ]]
+        return
+    done
+    return 1
+}
+
+# _replay_journal <partition> <fstype> — Ask whose it is, and if it is ours, let the kernel
+# put it in order. That writes to it, so never without a "yes".
+_replay_journal() {
+    [[ "${NON_INTERACTIVE:-0}" != "1" && "${DRY_RUN:-0}" != "1" ]] || return 1
+    dialog_yesno "Not Shut Down Properly" \
+        "$1 ($2) was not shut down properly, and as it is it cannot be read.\n\nIs the interrupted installation on it? Then its journal has to be\nreplayed, and that writes to the partition.\n\nNo = another system is on it, perhaps a hibernated one. It is left alone." "defaultno" || return 1
+    local mp rc=0
+    mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 1
+    mount -o ro "$1" "${mp}" 2>/dev/null || rc=1
+    if [[ ${rc} -eq 0 ]]; then umount "${mp}" 2>/dev/null || umount -l "${mp}" 2>/dev/null || true; fi
+    rmdir "${mp}" 2>/dev/null || true
+    return "${rc}"
 }
 
 # _existing_root_mount — Where the root of partition $1 is mounted already
@@ -159,13 +195,16 @@ _copy_resume_data() {
 }
 
 # _scan_filesystems — Look at every filesystem the kernel can see right now
-# $1 — limit to this device (and what is on it)
 # Fills _RESUME_CANDIDATES with "partition fstype", adds to RESUME_UNREADABLE and
 # changes nothing else.
 _scan_filesystems() {
-    local part fstype rc unread
+    local part fstype rc entry
+    local -a list=()
     _RESUME_CANDIDATES=()
-    while IFS=' ' read -r part fstype; do
+    # First the whole list: a question asked in the loop must not read from it
+    readarray -t list < <(lsblk -lnpo PATH,FSTYPE 2>/dev/null || true)
+    for entry in "${list[@]}"; do
+        read -r part fstype <<< "${entry}"
         case "${fstype}" in
             ext4|ext3|xfs|btrfs) ;;
             *) continue ;;
@@ -173,16 +212,19 @@ _scan_filesystems() {
         # Never the system this installer is running from
         if findmnt -rn -o TARGET -S "${part}" 2>/dev/null | grep -x '/' >/dev/null; then continue; fi
         rc=0
+        _NEEDS_JOURNAL=""
         with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
-        # A container is closed again after the look, so its partition is named
-        unread="${1:-${part}}"
+        if [[ ${rc} -eq 32 && "${_NEEDS_JOURNAL}" == "${part}" ]] && _replay_journal "${part}" "${fstype}"; then
+            rc=0
+            with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
+        fi
         if [[ ${rc} -eq 0 ]]; then
             _RESUME_CANDIDATES+=("${part} ${fstype}")
-        elif [[ ${rc} -eq 32 && " ${RESUME_UNREADABLE} " != *" ${unread} "* ]]; then
+        elif [[ ${rc} -eq 32 && " ${RESUME_UNREADABLE} " != *" ${part} "* ]]; then
             ewarn "${part} (${fstype}) cannot be mounted, so it is not known what is on it"
-            RESUME_UNREADABLE+="${RESUME_UNREADABLE:+ }${unread}"
+            RESUME_UNREADABLE+="${RESUME_UNREADABLE:+ }${part}"
         fi
-    done < <(lsblk -lnpo PATH,FSTYPE "$@" 2>/dev/null || true)
+    done
     [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]
 }
 

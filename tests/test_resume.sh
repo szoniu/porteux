@@ -150,6 +150,28 @@ _reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; mkdir -p "${DEV}/sda1"; _install sd
 _reset; _disk sda sda1:ext4:R1 sda2:ext4:R2; _install sda2 "" 1
 assert_eq "…and known about when another one is taken" "0 /dev/sda2 /dev/sda1" "$(rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?; echo "${rc} ${RESUME_FOUND_PARTITION} ${RESUME_UNREADABLE:-}")"
 assert_eq "goes on when the first partition has nothing" "0 /dev/sda2" "$(_resume)"
+# Without its journal xfs can be in the middle of a change: the directory with the
+# checkpoints is there and cannot be opened. "Nothing found" would be a lie (void#57).
+# _half <answer> [NON_INTERACTIVE] — what is said, the result, and whether it was replayed
+_half() {
+    (
+        _reset; _disk sda sda1:xfs:R1; _install sda1 "" 1; rm -f "${T}/replayed"; : > "${T}/said"; NON_INTERACTIVE="${2:-0}" DRY_RUN=0 ANSWER="$1"
+        eval "$(declare -f mount | sed '1s/mount/_mount/')"; mount() { if [[ "$*" == "-o ro /dev/sda1 "* ]]; then touch "${T}/replayed"; fi; _mount "$@"; }
+        eval "$(declare -f _is_resumable | sed '1s/_is_resumable/_resumable/')"; _is_resumable() { [[ -e "${T}/replayed" ]] && _resumable "$@"; }
+        _is_half_written() { [[ ! -e "${T}/replayed" ]]; }
+        dialog_yesno() { echo "ask:$1:${3:-}" >> "${T}/said"; [[ "${ANSWER}" == yes ]]; }
+        rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?
+        echo "$(paste -sd'|' "${T}/said") => ${rc} ${RESUME_FOUND_PARTITION:-none} $([[ -e "${T}/replayed" ]] && echo replayed || echo untouched)$(grep -o 'could not be mounted: /dev/sda1' <<< "${RESUME_PROBLEM}" | sed 's/.*/, named/')"
+    )
+}
+assert_eq "it cannot be read, and the user knows it is ours: replayed, then found" "ask:Not Shut Down Properly:defaultno => 0 /dev/sda1 replayed" "$(_half yes)"
+assert_eq "…or that it is another system: left alone, and named" "ask:Not Shut Down Properly:defaultno => 3 none untouched, named" "$(_half no)"
+assert_eq "…nobody there to ask: the same" " => 3 none untouched, named" "$(_half yes 1)"
+_written() { rm -rf "${T}/w"; mkdir -p "${T}/w$1"; eval "${2:-}"; if _is_half_written "${T}/w"; then echo half; else echo whole; fi; chmod -R u+rwx "${T}/w"; }
+assert_eq "no such directory is an answer" "whole whole" "$(_written /etc) $(_written /tmp)"
+if [[ $(id -u) -ne 0 ]]; then
+    assert_eq "one that cannot be opened is none" "half half" "$(_written "${CHECKPOINT_DIR_SUFFIX}" 'chmod 0 "${T}/w${CHECKPOINT_DIR_SUFFIX}"') $(_written /tmp 'chmod 0 "${T}/w/tmp"')"
+fi
 
 # Mounting the top level of a btrfs always works, so it would hide @
 _reset; _disk nvme0n1 nvme0n1p2:btrfs:R1; _install nvme0n1p2 /@ 1
