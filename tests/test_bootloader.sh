@@ -173,10 +173,16 @@ printf '#!/bin/sh\necho "${3%%%%[0-9]*}"\n' > "${T}/fb/lsblk"; chmod +x "${T}/fb
 # _fixed <kind of the data partition> — its ESP is zz1; a FAT32 stick, yy1, is there too
 _fixed() {
     printf '%s\n' "/dev/zz1 ${T}/m/zz1 vfat rw 0 0" "/dev/zz2 ${T}/m/zz2 $1 rw 0 0" "/dev/yy1 ${T}/m/yy1 vfat rw 0 0" > "${T}/fatmounts"; _grub_cfg > "${T}/m/zz1/boot/grub/grub.cfg"
-    PATH="${T}/fb:${PATH}" ALLOW_NONROOT_FIX=1 PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${T}/m/zz1/boot/grub/grub.cfg" > /dev/null 2>&1 || true
+    PATH="${T}/fb:${PATH}" ALLOW_NONROOT_FIX=1 PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${T}/m/zz1/boot/grub/grub.cfg" > "${T}/fixed" 2>&1 || true
     _args "${T}/m/zz1/boot/grub/grub.cfg" "Copy To RAM"
 }
-assert_eq "--fix-persistence on a FAT32 installation: the same" "changes=EXIT:/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed vfat)"
+# A folder on FAT32 cannot hold the changes: there they are in a file (porteux#5)
+echo x > "${T}/m/zz2/porteux/changes.dat"
+assert_eq "--fix-persistence on a FAT32 installation: the file with the changes" "changes=/porteux/changes.dat copy2ram kvm.enable_virt_at_load=0" "$(_fixed vfat)"
+assert_eq "…and it says so at the end" "1 0" "$(grep -c 'now mounts /porteux/changes.dat' "${T}/fixed" || true) $(grep -c 'no /porteux/changes.dat' "${T}/fixed" || true)"
+assert_eq "…a file like that next to an ext4 installation is not used" "changes=/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed ext4)"
+rm "${T}/m/zz2/porteux/changes.dat"
+assert_eq "…without the file nothing can be kept, and that is said" "changes=EXIT:/porteux copy2ram kvm.enable_virt_at_load=0 1 0" "$(_fixed vfat) $(grep -c 'no /porteux/changes.dat' "${T}/fixed" || true) $(grep -c 'now mounts' "${T}/fixed" || true)"
 assert_eq "…a FAT32 stick next to an ext4 installation changes nothing" "changes=/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed ext4)"
 FILESYSTEM=fat32; _install 3; unset FILESYSTEM
 assert_eq "FAT32 cannot hold a folder of changes: as upstream has it" "changes=EXIT:/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"

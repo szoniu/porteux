@@ -153,6 +153,14 @@ assert_eq "no kernel anywhere: a new base alone would not start" "1 ${OLD_BASE}"
 _system 3 3; mv "${T}/iso/boot/porteux/initrd.zst" "${T}/iso/boot/porteux/initrd.new"
 assert_eq "an initrd of another name: the boot config would go on loading the old one" "1 ${OLD_BASE} ${OLD}" "$(_nothing)"
 
+# On FAT32 the changes are a filesystem in a file. aufs in the kernel of 2.9 refuses the top
+# directory of an ext4, and such a system ends in a rescue shell (porteux#5)
+printf '#!/bin/sh\ncase "$*" in *changes.dat) echo "${DAT:-}" ;; esac\n' > "${B}/blkid"; chmod +x "${B}/blkid"
+_dat() { _system 3 "$2"; echo x > "${M}/zz2/porteux/changes.dat"; DAT="$1" _upgrade; }
+assert_eq "to 2.x with an ext4 in changes.dat: refused, nothing has changed" "1 ${OLD_BASE}" "$(_dat ext4 2) $(_base)"
+assert_eq "…and it says why" 1 "$(grep -c 'changes.dat' "${T}/out" || true)"
+assert_eq "…to 3.0, and with an xfs: goes on" "0 0" "$(_dat ext4 3) $(_dat xfs 2)"
+
 echo "=== The ISO from the release ==="
 # _from_net <sha256 in the list of files, or null> — without --iso; the file comes from a curl stub, and what
 # "mount" gives is the tree of the ISO
