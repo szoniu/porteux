@@ -499,11 +499,13 @@ detect_esp() {
     WINDOWS_DETECTED=0
     WINDOWS_ESP=""
 
-    # Use lsblk to find EFI System Partitions by GPT type GUID
+    # Use lsblk to find EFI System Partitions by GPT type GUID, or 0xef in an MS-DOS table:
+    # an installation made in BIOS mode has it. So has a live medium, which is an ISO.
     local part parttype
     while IFS=' ' read -r part parttype; do
         [[ -z "${part}" || -z "${parttype}" ]] && continue
-        if [[ "${parttype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
+        if [[ "${parttype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]] ||
+           [[ "${parttype}" == "0xef" && "$(lsblk -dnro FSTYPE "$(whole_disk_of "${part}")" 2>/dev/null)" != "iso9660" ]]; then
             ESP_PARTITIONS+=("${part}")
             einfo "Found ESP: ${part}"
 

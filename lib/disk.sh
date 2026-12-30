@@ -66,18 +66,24 @@ disk_plan_auto() {
 
     disk_plan_reset
 
-    # Build sfdisk script — single atomic operation for all partitions
-    local sfdisk_script="label: gpt"$'\n'
-    sfdisk_script+="start=1MiB, size=${ESP_SIZE_MIB}MiB, type=${GPT_TYPE_EFI}, name=ESP"$'\n'
+    # Build sfdisk script — single atomic operation for all partitions.
+    # In BIOS mode the boot loader lies in the sectors after the first one, and GPT has its
+    # table there. The same partitions then, in an MS-DOS table; it has no names.
+    local sfdisk_script table="GPT" type_esp="${GPT_TYPE_EFI}, name=ESP" type_swap="${GPT_TYPE_SWAP}, name=swap" type_root="${GPT_TYPE_LINUX}, name=linux"
+    if ! is_efi; then
+        table="MS-DOS" type_esp="ef, bootable" type_swap="82" type_root="83"
+    fi
+    if [[ "${table}" == "GPT" ]]; then sfdisk_script="label: gpt"$'\n'; else sfdisk_script="label: dos"$'\n'; fi
+    sfdisk_script+="start=1MiB, size=${ESP_SIZE_MIB}MiB, type=${type_esp}"$'\n'
 
     if [[ "${swap_type}" == "partition" ]]; then
-        sfdisk_script+="size=${swap_size}MiB, type=${GPT_TYPE_SWAP}, name=swap"$'\n'
+        sfdisk_script+="size=${swap_size}MiB, type=${type_swap}"$'\n'
     fi
 
-    # Root partition — no size= means remaining space
-    sfdisk_script+="type=${GPT_TYPE_LINUX}, name=linux"$'\n'
+    # Root partition — no size= means remaining space (up to 2 TiB in an MS-DOS table)
+    sfdisk_script+="type=${type_root}"$'\n'
 
-    disk_plan_add_stdin "Create GPT partition table and partitions on ${disk}" \
+    disk_plan_add_stdin "Create ${table} partition table and partitions on ${disk}" \
         "${sfdisk_script}" \
         sfdisk --force --no-reread "${disk}"
 

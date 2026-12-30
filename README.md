@@ -19,7 +19,7 @@ PorteuX to szybka, modularna i przenośna dystrybucja oparta na Slackware curren
 - **Dysk**: 4+ GB wolnego miejsca
 - **Internet** (do pobrania ISO)
 - **Bootowalny pendrive** z dowolnym Linux Live ISO (do uruchomienia instalatora)
-- **UEFI** lub **BIOS** (oba obsługiwane)
+- **UEFI** lub **BIOS** (w trybie BIOS PorteuX zajmuje cały dysk; obok innego systemu instaluje się tylko w UEFI)
 
 ## Szybki start
 
@@ -92,7 +92,7 @@ Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi ob
 | 3 | ISO download | Pobranie PorteuX ISO dla wybranego desktopu |
 | 4 | ISO verify | Weryfikacja SHA256 (jeśli dostępna) |
 | 5 | ISO extract | Ekstrakcja zawartości ISO na partycję |
-| 6 | Bootloader | z ISO PorteuX: GRUB od wydania 3.0, wcześniej syslinux. Tryb BIOS tylko do 2.9 |
+| 6 | Bootloader | z ISO PorteuX: GRUB od wydania 3.0, wcześniej syslinux. Tryb BIOS: tylko cały dysk, tablica MS-DOS |
 | 7 | Persystencja | Konfiguracja katalogu zmian AUFS |
 | 8 | Moduły | Pobranie opcjonalnych modułów .xzm |
 | 9 | System | Hostname, timezone, locale, keymap |

@@ -44,7 +44,7 @@ lib/                    — Library modules (NEVER execute directly)
 ├── network.sh          — check_network, sync_clock (best effort, never through try)
 ├── iso.sh              — porteux_resolve_asset_url (GitHub release asset lookup), iso_get_url/download/verify/extract (_iso_ensure_file: where the ISO is after --resume)
 ├── modules.sh          — modules_list_installed, modules_download_optional, modules_ensure_locale_support (auto-load 08-multilanguage for non-base locales), modules_verify, _download_optional_module, _download_nvidia_module
-├── bootloader.sh       — bootloader_install (_bootloader_install_efi uses the loader from the ISO: GRUB since 3.0, syslinux before; _bootloader_install_bios with syslinux, 2.x only), _apply_boot_config → _rewrite_boot_config (awk rewriter for grub.cfg and porteux.cfg: default entry + persistence + UMPC, idempotent)
+├── bootloader.sh       — bootloader_install (_bootloader_install_efi uses the loader from the ISO: GRUB since 3.0, syslinux before; _bootloader_install_bios puts the loader from the ISO into the MBR), _apply_boot_config → _rewrite_boot_config (awk rewriter for grub.cfg and porteux.cfg: default entry + persistence + UMPC, idempotent)
 ├── persistence.sh      — persistence_setup (_setup_persistent_changes), persistence_get_boot_param, persistence_clean
 ├── system.sh           — system_configure (hostname/timezone/locale/keymap), system_create_users (first-boot script via rc.local), system_finalize
 ├── hooks.sh            — maybe_exec 'before_X' / 'after_X'
@@ -313,6 +313,7 @@ bash tests/e2e/look.sh           # ONLY in a test machine, as root: checksums of
 bash tests/test_progress.sh      # When the disk may be partitioned, and when never
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
+bash tests/test_bios.sh          # BIOS mode: MS-DOS table, the loader at the start of the disk, only the whole disk
 bash tests/test_live_system.sh   # The disk the live system runs from is not written over
 bash tests/test_gum_keys.sh      # Enter pressed before a gum window is there; terminal restored
 bash tests/test_bundled_gum.sh   # Where gum is run from: a new directory in every run, PATH as it was, nothing left behind
@@ -363,7 +364,7 @@ git clone https://github.com/szoniu/porteux.git && cd porteux
 #### Test 4: Installation on empty disk (BIOS mode)
 ```bash
 # Same as Test 3 but without -bios OVMF (legacy BIOS)
-# Verify: syslinux installed, MBR written, boots correctly
+# Verify: MS-DOS table, loader in the MBR, boots correctly (tests/test_bios.sh does it on an image file)
 ```
 
 #### Test 5: Dual-boot with existing Linux
@@ -555,6 +556,11 @@ tail -f /tmp/porteux-installer.log
 - **Persistence dir is split**: boot param uses `PORTEUX_PERSISTENCE_DIR` (`/porteux`); config is written to `PORTEUX_CHANGES_DIR` (`/porteux/changes`). Don't conflate them.
 - **A PorteuX medium starts the PorteuX it finds on a disk, not itself** (the boot script searches all devices). Reinstalling then writes to the disk the live system runs from: the partition table was replaced, mkfs failed, nothing was left. `require_disk_not_live` stops before that; from `Copy To RAM` it works.
 - **EFI is syslinux up to 2.9, GRUB since 3.0**: the 2.x ISO ships `EFI/BOOT/bootx64.efi` whose `syslinux.cfg` does `INCLUDE ../../boot/syslinux/porteux.cfg`; the ESP needs BOTH `/EFI/BOOT` and `/boot/syslinux`. All boot config lives in `porteux.cfg` (single source for BIOS + EFI). In 3.0 the GRUB inside `bootx64.efi` reads `boot/porteux/porteux.cfg` next to the kernel (`syslinux_source`), and `boot/grub/grub.cfg` is there for Ventoy; on a shared ESP it can belong to another system. `_apply_boot_config` writes to whichever of the three is there. Until 29.12.2026 the settings of the wizard reached neither: the system ran with upstream's `changes=EXIT:`, and a power cut lost everything since the start.
+- **BIOS mode: the same partitions in an MS-DOS table, and the loader from the ISO in the MBR** (porteux#5). GRUB of 3.0
+  (`boot/grub/core.img`) goes into the sectors after the first one, where GPT has its table; syslinux of 2.x sits only inside
+  `boot/porteux-installer-for-linux.run`. The FAT partition holds the kernel as in UEFI mode, so `core.img` finds it whatever
+  the root is, and the same disk also starts in UEFI mode. Only `auto`: the MBR of another system would be replaced
+  (`bios_problem`, asked in preflight and by the wizard).
 - **Non-base locales need a module**: base glibc only has `C`/`en_US`. Selecting any other locale (pl_PL, de_DE, en_GB...) auto-downloads `08-multilanguage` (glibc-i18n) into the auto-loading `/porteux/modules/` (see `modules_ensure_locale_support`).
 - **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition table before/after (`sfdisk --dump`, not `lsblk`), then format. Anything other than exactly one new partition aborts (`_disk_resolve_appended_root`); there is no fallback to "the last one".
 - **FAT32 filesystem option**: PorteuX can run from FAT32 (maximum USB portability), but this limits file sizes to 4 GB

@@ -332,7 +332,15 @@ Install on ${TARGET_DISK}?" \
 
     # Partition scheme — offer dual-boot if Windows OR Linux detected
     local scheme
-    if [[ "${WINDOWS_DETECTED:-0}" == "1" || "${LINUX_DETECTED:-0}" == "1" ]]; then
+    local size_note=""
+    if ! is_efi; then
+        scheme="auto"
+        local problem
+        problem=$(PARTITION_SCHEME=auto bios_problem)
+        dialog_msgbox "BIOS Mode" "${problem:-${BIOS_WHOLE_DISK}}" || true
+        if [[ -n "${problem}" ]]; then return "${TUI_BACK}"; fi
+        size_note=$(bios_size_note)
+    elif [[ "${WINDOWS_DETECTED:-0}" == "1" || "${LINUX_DETECTED:-0}" == "1" ]]; then
         local dualboot_desc="Dual-boot (reuse existing ESP)"
         [[ "${WINDOWS_DETECTED:-0}" == "1" ]] && dualboot_desc="Dual-boot with Windows (reuse existing ESP)"
         [[ "${LINUX_DETECTED:-0}" == "1" && "${WINDOWS_DETECTED:-0}" == "1" ]] && \
@@ -452,7 +460,7 @@ Type ERASE in the next dialog to confirm."
             export ESP_REUSE
 
             dialog_yesno "WARNING: Data Destruction" \
-                "Auto-partitioning will DESTROY ALL DATA on:\n\n  ${TARGET_DISK}\n\nAre you sure?" "defaultno" \
+                "Auto-partitioning will DESTROY ALL DATA on:\n\n  ${TARGET_DISK}${size_note:+\n\n${size_note}}\n\nAre you sure?" "defaultno" \
                 || return "${TUI_BACK}"
             ;;
         manual)
