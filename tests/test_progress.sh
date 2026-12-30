@@ -147,6 +147,7 @@ assert_eq "an interrupted one, or a system of somebody else: no question" "FORMA
 assert_eq "a closed encrypted partition could hold one: asks too" "STOP" "$(ON_DISK=crypto_LUKS _go install "" "" root yes)"
 assert_eq "the disk cannot be looked at: stop" "STOP" "$(ON_DISK=broken _go install "" "" root yes)"
 assert_eq "a root that cannot be mounted could be one: asks too" "STOP" "$(UNMOUNTABLE=1 _go install "" "" root yes)"
+assert_eq "…FAT32 as well, after a power cut it can be damaged" "STOP" "$(UNMOUNTABLE=1 ON_DISK=vfat _go install "" "" root yes)"
 assert_eq "…swap could not: no question" "FORMAT mount iso end" "$(UNMOUNTABLE=1 ON_DISK=swap _go install "" "" root yes)"
 assert_eq "LVM that is not active: asks too" "STOP" "$(ON_DISK=LVM2_member UNMOUNTABLE=1 _go install "" "" root yes)"
 assert_eq "dual-boot into free space would install a second one: asks too" "STOP" "$(HAS="disks finalize" _go install "" "" root yes PARTITION_SCHEME=dual-boot)"

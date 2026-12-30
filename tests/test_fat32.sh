@@ -67,6 +67,7 @@ assert_eq "a disk too small for it: said before it is erased, --install and a pr
 assert_eq "…--resume looks at the partition that is there" "stops" "$( ( _KEEP_DISK=1 PARTITION_SCHEME=auto; lsblk() { if [[ "${*: -1}" == /dev/zz2 ]]; then echo $(( 2000 * 1048576 )); else echo $(( 64000 * 1048576 )); fi; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ) )"
 _problem() { ( ISO_URL="https://e.pl/porteux-$1-current-lxqt-1-x86_64.iso"; for v in "${@:2}"; do export "${v?}"; done; command() { [[ "$*" != "-v mkfs.xfs" ]]; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ); }
 assert_eq "…without mkfs.xfs that is said before the disk is touched, and only when it matters" "stops fine fine fine" "$(_problem 2.9) $(_problem 3.0) $(_problem 2.9 FILESYSTEM=ext4) $(_problem 2.9 PERSISTENCE_MODE=none)"
+assert_eq "…--resume goes by what is on the disk, the wizard may have found another ISO" "stops" "$( ( _reset; rm -r "${MOUNTPOINT}/boot/porteux"; mkdir -p "${MOUNTPOINT}/porteux/base"; export _KEEP_DISK=1; _problem 3.0 ) )"
 _reset; _setup PERSISTENCE_SIZE_MIB=
 assert_eq "no size in the config: a quarter of the partition, but never more than FAT32 takes" "dd porteux/changes.dat 4095" "$(grep dd "${T}/did")"
 _reset; _setup PERSISTENCE_SIZE_MIB= PART=8000 FREE=7000
@@ -77,6 +78,10 @@ _reset; _setup PERSISTENCE_SIZE_MIB=100
 assert_eq "less than a system needs: the least that works, not the most" "dd porteux/changes.dat 512 1" "$(grep dd "${T}/did") $(grep -c 'gets 512 MiB, not 100' "${T}/said" || true)"
 _reset; _setup PERSISTENCE_SIZE_MIB=4095 PART=6000 FREE=5000 NVIDIA_MODULE=yes
 assert_eq "the driver of NVIDIA lies there twice while it is unpacked: room for that too" "dd porteux/changes.dat 3352" "$(grep dd "${T}/did")"
+_reset; _setup PERSISTENCE_SIZE_MIB=4095 PART=24000 FREE=1600
+assert_eq "files of the user have come to the stick in between: as much as is free" "dd porteux/changes.dat 1536" "$(grep dd "${T}/did")"
+_reset
+assert_eq "…less than it needs: it stops" "STOPPED 0" "$(_setup PART=24000 FREE=500) $(grep -c '^dd' "${T}/did" || true)"
 _reset
 assert_eq "a partition too small for both: it stops, nothing is written" "STOPPED 0" "$(_setup PERSISTENCE_SIZE_MIB= PART=2300 FREE=1500) $(grep -c '^dd' "${T}/did" || true)"
 _reset
@@ -107,6 +112,7 @@ assert_eq "…ext4 as before" "mount /dev/zz2 M" "$(_mount ext4)"
 assert_eq "--resume checks it first: after a power cut it can turn read-only in the middle" "fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(_mount vfat 1)"
 assert_eq "a PorteuX medium has mounted it open to everybody, and a second mount would be like that too" "umount /mnt/my disk|fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(ELSEWHERE='/mnt/my\040disk' _mount vfat 1)"
 assert_eq "…somebody uses it there: it stops" "STOPPED|umount /mnt/zz2" "$(ELSEWHERE=/mnt/zz2 BUSY=1 _mount vfat 1 | paste -sd'|')"
+assert_eq "it was not mounted, and the user went on: it stops, or all would go to the live system" "STOPPED" "$( ( _reset; : > "${MOUNTED}"; blkid() { echo ext4; }; try() { :; }; _keep_mounts_here() { :; }; mount_filesystems >/dev/null 2>&1 ) || echo STOPPED)"
 # _by_hand <owner and mode> — the manual scheme, the root mounted already
 _by_hand() { ( _reset; MODE_NOW="$1"; PROC_MOUNTS=/dev/null; stat() { if [[ "$1" == -c ]]; then echo "${MODE_NOW}"; else echo msdos; fi; }; blkid() { echo vfat; }; same_device() { :; }; swapon() { :; }; _keep_mounts_here() { :; }; findmnt() { return 1; }
     mount_filesystems >/dev/null 2>&1; grep -v '/boot/efi' "${T}/did" | sed "s|${MOUNTPOINT}|M|" | paste -sd'|' ) || true; }
@@ -153,8 +159,8 @@ assert_eq "the checkpoints become ours, or they do not get back to the disk" "ch
 _reset; assert_eq "…when that fails, --resume stops: they would be lost at the end" "STOPPED" "$( ( MODE=resume; cp() { return 1; }; checkpoint_migrate_to_target >/dev/null 2>&1 ) || echo STOPPED)"
 # _adopts <owner and mode> — checkpoints on a FAT32 that is mounted at MOUNTPOINT already
 _adopts() { ( _reset; mkdir -p "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"; touch "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}/iso_extract"; NOW="$1"; stat() { if [[ "$1" == -c ]]; then echo "${NOW}"; else echo msdos; fi; }; same_device() { :; }
-    if _adopt_mounted_progress; then echo yes; else echo no; fi ); }
-assert_eq "progress of an earlier attempt: taken when this installer has mounted it, not when somebody else has" "yes no" "$(_adopts "0 700") $(_adopts "1000 777")"
+    ( if _adopt_mounted_progress; then echo yes; else echo no; fi ) 2>/dev/null || echo STOPPED ); }
+assert_eq "progress of an earlier attempt: taken when this installer has mounted it. Somebody else has: it stops, going on would format it" "yes STOPPED" "$(_adopts "0 700") $(_adopts "1000 777")"
 # The file is on the disk being installed, but it is ours: not a sign of a live system
 mkdir -p "${T}/sys/block/loop0/loop"; echo "${MOUNTPOINT}/porteux/changes.dat" > "${T}/sys/block/loop0/loop/backing_file"
 _live() { ( whole_disk_of() { echo /dev/zz; }; same_device() { [[ "$1" == "$2" ]]; }; if SYSFS="${T}/sys" PROC_MOUNTS="${T}/mounts" _live_system_on /dev/zz; then echo live; else echo no; fi ); }
@@ -184,6 +190,11 @@ _accepts() { ( for v in "$@"; do export "${v?}"; done; out=$(validate_config 2>/
 assert_eq "accepted sizes: none given, 512, 4095" "0 0 0" "$(_accepts PERSISTENCE_SIZE_MIB=) $(_accepts PERSISTENCE_SIZE_MIB=512) $(_accepts PERSISTENCE_SIZE_MIB=4095)"
 assert_eq "…refused: 4096 (one byte too many), 100, 0" "1 1 1" "$(_accepts PERSISTENCE_SIZE_MIB=4096) $(_accepts PERSISTENCE_SIZE_MIB=100) $(_accepts PERSISTENCE_SIZE_MIB=0)"
 assert_eq "…left over from another filesystem: no matter" "0" "$(_accepts PERSISTENCE_SIZE_MIB=9000 FILESYSTEM=ext4)"
+
+source "${TUI_DIR}/summary.sh"
+_summary() { ( unset ROOT_PARTITION; PARTITION_SCHEME=auto SWAP_TYPE=none; for v in "$@"; do export "${v?}"; done; validate_config() { :; }; lsblk() { echo $(( 7632 * 1048576 )); }; dialog_msgbox() { printf '%b' "$2" > "${T}/summary"; }; dialog_inputbox() { return 1; }; screen_summary >/dev/null 2>&1 || true; grep -c 'no permissions' "${T}/summary" || true; sed -n 's/.*Persistence: *//p' "${T}/summary" ) | paste -sd' '; }
+assert_eq "the summary: the size, also when a preset has none, and that FAT32 protects nothing" "1 changes (one file of 1761 MiB)|1 changes (one file of 600 MiB)|0 changes" \
+    "$(_summary PERSISTENCE_SIZE_MIB=)|$(_summary PERSISTENCE_SIZE_MIB=600)|$(_summary FILESYSTEM=ext4)"
 
 echo "=== The partition ==="
 # Windows gives a letter only to partitions of its own kinds

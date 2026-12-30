@@ -744,6 +744,8 @@ mount_filesystems() {
         # What fsck.fat has saved of files cut off by a power cut. Ours: the partition was
         # empty when this installation began, see _refuse_used_root for the manual scheme.
         if [[ ${#opts[@]} -gt 0 && "${_KEEP_DISK:-0}" == "1" ]]; then rm -f "${MOUNTPOINT}"/FSCK[0-9][0-9][0-9][0-9].REC; fi
+        # "Continue" after an error, and everything would be written into the live system
+        mountpoint -q "${MOUNTPOINT}" 2>/dev/null || die "${ROOT_PARTITION} is not mounted, so there is nowhere to install to."
         _keep_mounts_here
     fi
 

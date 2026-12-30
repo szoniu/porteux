@@ -38,8 +38,12 @@ screen_summary() {
     summary+="  Display server: ${DISPLAY_SERVER:-auto}\n"
     summary+="  Boot mode:      ${BOOT_MODE:-normal}\n"
     summary+="  Persistence:    ${PERSISTENCE_MODE:-changes}"
-    [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" && -n "${PERSISTENCE_SIZE_MIB:-}" ]] && \
-        summary+=" (one file of ${PERSISTENCE_SIZE_MIB} MiB)"
+    if [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" ]]; then
+        # A preset may have none, and it goes past the screen that asks
+        local file_mib="${PERSISTENCE_SIZE_MIB:-}" part_mib
+        if [[ -z "${file_mib}" ]]; then part_mib=$(root_size_mib); if [[ -n "${part_mib}" ]]; then file_mib=$(changes_file_default "${part_mib}"); fi; fi
+        summary+=" (one file${file_mib:+ of ${file_mib} MiB})"
+    fi
     summary+="\n"
     summary+="\n"
 

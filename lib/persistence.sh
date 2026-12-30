@@ -110,7 +110,8 @@ changes_file_problem() {
     part=$(root_size_mib)
     if [[ -n "${part}" ]] && (( $(changes_file_limit "${part}") < CHANGES_FILE_MIN_MIB )); then
         _changes_file_too_small "${part}"
-    elif [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-[0-2]\. ]] && ! command -v mkfs.xfs >/dev/null; then
+    elif ! command -v mkfs.xfs >/dev/null && { [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-[0-2]\. ]] ||
+         { [[ "${_KEEP_DISK:-0}" == "1" && -d "${MOUNTPOINT}/porteux/base" ]] && [[ "$(_changes_file_fstype)" == "xfs" ]]; }; }; then
         echo "On FAT32 PorteuX 2.x needs its changes in an xfs, and this live system has no mkfs.xfs. Install xfsprogs, take an ISO of PorteuX 3.0, or another filesystem than FAT32."
     fi
 }
@@ -130,7 +131,7 @@ _changes_file_fstype() {
 # need not know about it. FAT32 knows no holes in a file, so all of it is written, zeros
 # included.
 _make_changes_file() {
-    local target="$1" part size wanted max fstype
+    local target="$1" part free size wanted max fstype
     local file="${target}/${PORTEUX_CHANGES_FILE}" dir="${target}/${PORTEUX_CHANGES_DIR}"
 
     part=$(df -Pm "${target}" 2>/dev/null | awk 'NR == 2 { print $2 }') || part=""
@@ -139,6 +140,17 @@ _make_changes_file() {
     if (( max < CHANGES_FILE_MIN_MIB )); then
         die "$(_changes_file_too_small "${part}")"
     fi
+    # One from an interrupted run may be only half there. The phases that have written into
+    # it run again, see _validate_and_clean_checkpoints.
+    if mountpoint -q "${dir}" 2>/dev/null; then umount "${dir}" || die "${dir} is in use and cannot be unmounted"; fi
+    rm -f "${file}"
+    # Files of the user can be there already: it is a stick, and --resume may come days later
+    free=$(df -Pm "${target}" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+    if [[ "${free}" =~ ^[0-9]+$ ]] && (( free - 64 < max )); then max=$(( free - 64 )); fi
+    if (( max < CHANGES_FILE_MIN_MIB )); then
+        die "Only ${free} MiB are free on ${ROOT_PARTITION:-the partition}, and the file for the changes needs at least ${CHANGES_FILE_MIN_MIB}. Move your files away from there and run ./install.sh --resume"
+    fi
+
     wanted="${PERSISTENCE_SIZE_MIB:-}"
     if [[ ! "${wanted}" =~ ^[1-9][0-9]{0,6}$ ]]; then wanted=$(changes_file_default "${part}"); fi
     size="${wanted}"
@@ -147,11 +159,6 @@ _make_changes_file() {
     if [[ "${size}" != "${wanted}" ]]; then
         ewarn "The file for the changes gets ${size} MiB, not ${wanted}: on ${ROOT_PARTITION:-this partition} it can have from ${CHANGES_FILE_MIN_MIB} to ${max}"
     fi
-
-    # One from an interrupted run may be only half there. The phases that have written into
-    # it run again, see _validate_and_clean_checkpoints.
-    if mountpoint -q "${dir}" 2>/dev/null; then umount "${dir}" || die "${dir} is in use and cannot be unmounted"; fi
-    rm -f "${file}"
 
     dialog_infobox "Installing" "Writing the file for the changes, ${size} MiB.\n\nOn a slow USB stick this takes several minutes." || true
     try "Creating the file for the changes (${size} MiB)" dd if=/dev/zero of="${file}" bs=1M count="${size}" conv=fsync

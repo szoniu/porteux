@@ -67,8 +67,9 @@ _adopt_mounted_progress() {
     local mounted dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"
     mounted=$(_mounted_root_device)
     [[ -n "${mounted}" ]] && compgen -G "${dir}/*" >/dev/null || return 1
-    # Not by us, so nobody knows who has written the checkpoints
-    only_for_root "${MOUNTPOINT}" || return 1
+    # Not by us, so nobody knows who has written the checkpoints. Going on without them
+    # would format what is perhaps an interrupted installation.
+    only_for_root "${MOUNTPOINT}" || die "${mounted} is mounted at ${MOUNTPOINT}, but not by this installer, and an interrupted installation seems to be on it. Nothing was changed. Unmount it, then run ./install.sh --resume to go on with it, or the same command again to install anew."
     if [[ -n "${ROOT_PARTITION:-}" ]]; then
         is_on_partition "${mounted}" "${ROOT_PARTITION}" || return 1
     else
@@ -362,7 +363,7 @@ _finished_systems() {
         if [[ ${free_space} -eq 1 ]]; then continue; fi
         case "${rc} ${fstype}" in
             33*) echo "${part}: ${fstype}, a system in it cannot be seen" ;;
-            "32 ext"[234]|"32 xfs"|"32 btrfs"|"32 f2fs") echo "${part}: cannot be mounted to look at it" ;;
+            "32 ext"[234]|"32 xfs"|"32 btrfs"|"32 f2fs"|"32 vfat") echo "${part}: cannot be mounted to look at it" ;;
         esac
     done <<< "${list}"
 }
