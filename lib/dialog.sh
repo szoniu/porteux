@@ -300,15 +300,17 @@ _gum_ask() {
     return "${rc}"
 }
 
-# _gum_read_key [characters] [seconds] — Print the key pressed, nothing for Enter
+# _gum_read_key [characters] [seconds] — Print the key pressed, nothing for Enter.
+# Fails when there is no terminal to read from (or the time is up): that is no Enter.
 #
 # In a subshell, always called as $( ): on Ctrl-C bash puts back the terminal that
 # `read -s` has found, and in the main shell it does so after the exit trap. The
 # terminal was left without echo then. The same goes for _gum_drain_tty.
 _gum_read_key() {
-    local key=""
-    IFS= read -rsn"${1:-1}" ${2:+-t "$2"} key </dev/tty 2>/dev/null || true
+    local key="" rc=0
+    IFS= read -rsn"${1:-1}" ${2:+-t "$2"} key </dev/tty 2>/dev/null || rc=1
     printf '%s' "${key}"
+    return "${rc}"
 }
 
 # Backtitle bar at top of screen — matches dialog's backtitle
@@ -360,11 +362,11 @@ dialog_msgbox() {
         # Read keypress, filtering out terminal escape responses (OSC 11, CPR)
         while true; do
             local _key=""
-            _key=$(_gum_read_key)
+            _key=$(_gum_read_key) || true
             if [[ "${_key}" == $'\e' ]]; then
                 # Check if more bytes follow (= escape sequence, not standalone ESC)
                 local _seq=""
-                _seq=$(_gum_read_key 20 0.05)
+                _seq=$(_gum_read_key 20 0.05) || true
                 if [[ -z "${_seq}" ]]; then
                     # Standalone ESC — user pressed ESC
                     return 1
@@ -383,15 +385,22 @@ dialog_msgbox() {
 }
 
 # dialog_yesno — Ask yes/no question. Returns 0=yes, 1=no
+#
+# An optional third argument "defaultno" parks the selection on No. It exists
+# for questions where declining is the safe answer — a security trade-off, a
+# destructive step — so that hitting Enter cannot silently turn something on.
 dialog_yesno() {
-    local title="$1" text="$2"
+    local title="$1" text="$2" default="${3:-}"
     if [[ "${DIALOG_CMD}" == "gum" ]]; then
-        local _gum_rc=0 _choice
+        local _gum_rc=0 _choice _gum_order=$'Yes\nNo'
+        if [[ "${default}" == "defaultno" ]]; then
+            _gum_order=$'No\nYes'
+        fi
         printf '\033[H\033[2J' >/dev/tty
         _gum_backtitle
         _gum_style_box "${title}" "${text}"
         echo ""
-        _choice=$(_gum_ask $'Yes\nNo' choose \
+        _choice=$(_gum_ask "${_gum_order}" choose \
             --cursor "▸ " --cursor.foreground 6 \
             --selected.foreground 0 --selected.background 6 \
             --no-show-help) || _gum_rc=$?
@@ -399,26 +408,46 @@ dialog_yesno() {
             # All retries exhausted by phantom ESC — fallback to plain prompt
             _gum_drain_tty
             stty echo </dev/tty 2>/dev/null || true
-            local _key=""
-            while true; do
-                printf '  [Y]es / [N]o: ' >/dev/tty
-                _key=$(_gum_read_key)
+            # Enter is the default and Esc goes back, as in the window. Both used to mean
+            # "no", which turned the encryption of the disk off (void#56).
+            local _key="" _seq _answer=""
+            while [[ -z "${_answer}" ]]; do
+                if [[ "${default}" == "defaultno" ]]; then
+                    printf '  [y]es / [N]o (ESC to go back): ' >/dev/tty
+                else
+                    printf '  [Y]es / [n]o (ESC to go back): ' >/dev/tty
+                fi
+                _key=$(_gum_read_key) || { _answer=128; break; }
                 echo "" >/dev/tty
                 case "${_key}" in
-                    [Yy]) stty -echo </dev/tty 2>/dev/null || true; return 0 ;;
-                    [Nn]|$'\e'|"") stty -echo </dev/tty 2>/dev/null || true; return 1 ;;
+                    [Yy]) _answer=0 ;;
+                    [Nn]) _answer=1 ;;
+                    "")   if [[ "${default}" == "defaultno" ]]; then _answer=1; else _answer=0; fi ;;
+                    # As in dialog_msgbox: with more bytes behind it, it is not the key
+                    $'\e') _seq=$(_gum_read_key 20 0.05) || true
+                           if [[ -z "${_seq}" ]]; then _answer=128; fi ;;
                 esac
             done
+            stty -echo </dev/tty 2>/dev/null || true
+            return "${_answer}"
         fi
         # ESC/Ctrl+C/abort → return 128 (distinguishable from No=1)
         [[ ${_gum_rc} -ne 0 ]] && return 128
         # Yes=0, No=1
         [[ "${_choice}" == "Yes" ]] && return 0 || return 1
     fi
-    "${DIALOG_CMD}" --backtitle "${INSTALLER_NAME} v${INSTALLER_VERSION}" \
-        --title "${title}" \
-        --yesno "${text}" \
-        "${DIALOG_HEIGHT}" "${DIALOG_WIDTH}"
+    local -a yesno_args=(
+        --backtitle "${INSTALLER_NAME} v${INSTALLER_VERSION}"
+        --title "${title}"
+    )
+    # dialog and whiptail both understand --defaultno; it has to precede
+    # --yesno, which consumes the rest of the line.
+    if [[ "${default}" == "defaultno" ]]; then
+        yesno_args+=(--defaultno)
+    fi
+    yesno_args+=(--yesno "${text}" "${DIALOG_HEIGHT}" "${DIALOG_WIDTH}")
+
+    "${DIALOG_CMD}" "${yesno_args[@]}"
 }
 
 # dialog_inputbox — Get text input. Prints result to stdout.
