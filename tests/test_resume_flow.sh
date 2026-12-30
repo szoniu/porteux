@@ -84,15 +84,15 @@ echo "=== The clock ==="
 _clock() {
     local tool="${2:-ntpdate}"
     mkdir -p "${T}/clock-bin"; : > "${T}/clock"
-    printf '#!/bin/sh\necho "%s $*" >> "%s"\n%s\n' "${tool}" "${T}/clock" "$1" > "${T}/clock-bin/${tool}"; chmod +x "${T}/clock-bin/${tool}"
+    printf '#!/bin/sh\necho "%s:$(printf " [%%s]" "$@")" >> "%s"\n%s\n' "${tool}" "${T}/clock" "$1" > "${T}/clock-bin/${tool}"; chmod +x "${T}/clock-bin/${tool}"
     _installer "is_root() { :; }; ensure_dns() { :; }; has_network() { :; }; is_efi() { :; }; check_dependencies() { :; }; pgrep() { return 1; }
         command() { [[ \"\$1\" == -v && \" ntpdate sntp chronyd ntpd \" == *\" \$2 \"* ]] || { builtin command \"\$@\"; return; }; [[ \"\$2\" == '${tool}' ]]; }
         PATH='${T}/clock-bin':\"\${PATH}\"; CLOCK_TIMEOUT=1; NON_INTERACTIVE=1 DESKTOP_VARIANT=lxqt ISO_URL=https://e.pl/porteux-3.0-x.iso; preflight_checks; echo WENT-ON" > "${T}/clock-said" 2>&1 || true
-    echo "$(cat "${T}/clock") $(grep -o 'WENT-ON\|could not be set' "${T}/clock-said" | paste -sd' ' -)"
+    echo "$(cat "${T}/clock") $(grep -o 'WENT-ON\|could not be set' "${T}/clock-said" | paste -sd' ' - || true)"
 }
-assert_eq "set, not from port 123, which many networks block" "ntpdate -u pool.ntp.org WENT-ON" "$(_clock true)"
-assert_eq "it cannot be set: said, but no reason to stop" "ntpdate -u pool.ntp.org could not be set WENT-ON" "$(_clock false)"
-assert_eq "chrony waits for its server for ever: not here" "chronyd -q pool pool.ntp.org iburst could not be set WENT-ON" "$(_clock "exec sleep 5" chronyd)"
+assert_eq "set, not from port 123, which many networks block" "ntpdate: [-u] [pool.ntp.org] WENT-ON" "$(_clock true)"
+assert_eq "it cannot be set: said, but no reason to stop" "ntpdate: [-u] [pool.ntp.org] could not be set WENT-ON" "$(_clock false)"
+assert_eq "chrony waits for its server for ever: not here" "chronyd: [-q] [pool pool.ntp.org iburst] could not be set WENT-ON" "$(_clock "exec sleep 5" chronyd)"
 
 echo "=== What main does with the result of the scan ==="
 # _main <code of the scan> <found partition> [more stubs] — the real main in resume

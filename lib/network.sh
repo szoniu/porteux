@@ -21,7 +21,7 @@ check_network() {
 # reason to ask, or to stop with --non-interactive. A wrong one shows at the download, where
 # the certificates do not fit.
 sync_clock() {
-    local -a cmd
+    local -a cmd limit=()
     if pgrep -x chronyd &>/dev/null || pgrep -x ntpd &>/dev/null; then
         einfo "NTP daemon already running, clock should be synced"
         return 0
@@ -39,7 +39,8 @@ sync_clock() {
     fi
     einfo "Setting the clock from the network..."
     # chronyd and ntpd wait for a server as long as it takes
-    if timeout "${CLOCK_TIMEOUT:-30}" "${cmd[@]}" >> "${LOG_FILE}" 2>&1; then
+    if command -v timeout &>/dev/null; then limit=(timeout "${CLOCK_TIMEOUT:-30}"); fi
+    if "${limit[@]}" "${cmd[@]}" >> "${LOG_FILE}" 2>&1; then
         einfo "Clock set: $(date)"
     else
         ewarn "The clock could not be set from the network. It says $(date). If that is wrong, set it (date -s ...): HTTPS does not work with a wrong clock"
