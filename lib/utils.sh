@@ -315,6 +315,12 @@ is_on_fat() {
     [[ "$(stat -f -c %T "$1" 2>/dev/null)" == "msdos" ]]
 }
 
+# only_for_root <directory> — Is this FAT mounted the way mount_filesystems does it? Always
+# true elsewhere. FAT knows no owners: open to everybody, anybody could have written there.
+only_for_root() {
+    ! is_on_fat "$1" || [[ "$(stat -c '%u %a' "$1" 2>/dev/null)" == "0 700" ]]
+}
+
 # target_on_fat — Is the data partition FAT32? By what is mounted: in the manual scheme the
 # config can be wrong.
 target_on_fat() {
@@ -498,6 +504,8 @@ checkpoint_migrate_to_target() {
         done
         rm -rf "${CHECKPOINT_DIR}"
     else
+        # The ones of --resume are deleted at the end: the finished system would look interrupted
+        if [[ "${MODE:-}" == "resume" ]]; then die "The checkpoints cannot be written to ${ROOT_PARTITION:-the disk}. Check whether it is full or read-only, then run ./install.sh --resume again."; fi
         ewarn "Failed to copy checkpoints to target — keeping originals in ${CHECKPOINT_DIR}"
         return 0
     fi

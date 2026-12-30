@@ -67,6 +67,8 @@ _adopt_mounted_progress() {
     local mounted dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"
     mounted=$(_mounted_root_device)
     [[ -n "${mounted}" ]] && compgen -G "${dir}/*" >/dev/null || return 1
+    # Not by us, so nobody knows who has written the checkpoints
+    only_for_root "${MOUNTPOINT}" || return 1
     if [[ -n "${ROOT_PARTITION:-}" ]]; then
         is_on_partition "${mounted}" "${ROOT_PARTITION}" || return 1
     else

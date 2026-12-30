@@ -720,7 +720,7 @@ mount_filesystems() {
     _TARGET_MOUNTED=1
 
     # Mounted by hand for the manual scheme, and open to everybody
-    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null && is_on_fat "${MOUNTPOINT}" && [[ "$(stat -c '%u %a' "${MOUNTPOINT}")" != "0 700" ]]; then
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null && ! only_for_root "${MOUNTPOINT}"; then
         umount "${MOUNTPOINT}/boot/efi" 2>/dev/null || true
         umount "${MOUNTPOINT}" 2>/dev/null || die "${MOUNTPOINT} is in use, and it is mounted so that everybody can read the passwords which are written there. Unmount it and start again."
     fi

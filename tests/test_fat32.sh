@@ -128,6 +128,14 @@ assert_eq "FAT32 does not say who has written the config, so that is asked" "/de
 assert_eq "…and without anybody to ask it is not taken" "none " "$(_take 1 yes)"
 assert_eq "…on ext4 the owner has answered" "/dev/zz2 " "$(_take 1 no ext4)"
 assert_eq "blkid says vfat, the installer fat32" "fat32 fat32 ext4 btrfs" "$( ( RESUME_FOUND_FSTYPE=vfat SWAP_TYPE=none; resume_keep_layout; echo "${FILESYSTEM}" ) ) $(for f in vfat ext3 btrfs; do filesystem_name "$f"; done | paste -sd' ')"
+# _copied — the working set of --resume, taken from a FAT32 where all belongs to uid 1000
+_copied() { ( d="${T}/f"; rm -rf "${d}"; mkdir -p "${d}${CHECKPOINT_DIR_SUFFIX}"; touch "${d}${CHECKPOINT_DIR_SUFFIX}/disks"; stat() { echo msdos; }; chown() { echo "chown $*"; }; _copy_resume_data U "${d}" 2>/dev/null | sed "s|${CHECKPOINT_DIR}|CP|" ); }
+assert_eq "the checkpoints become ours, or they do not get back to the disk" "chown -R $(id -u):$(id -g) CP" "$(_copied)"
+_reset; assert_eq "…when that fails, --resume stops: they would be lost at the end" "STOPPED" "$( ( MODE=resume; cp() { return 1; }; checkpoint_migrate_to_target >/dev/null 2>&1 ) || echo STOPPED)"
+# _adopts <owner and mode> — checkpoints on a FAT32 that is mounted at MOUNTPOINT already
+_adopts() { ( _reset; mkdir -p "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}"; touch "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}/iso_extract"; NOW="$1"; stat() { if [[ "$1" == -c ]]; then echo "${NOW}"; else echo msdos; fi; }; same_device() { :; }
+    if _adopt_mounted_progress; then echo yes; else echo no; fi ); }
+assert_eq "progress of an earlier attempt: taken when this installer has mounted it, not when somebody else has" "yes no" "$(_adopts "0 700") $(_adopts "1000 777")"
 # The file is on the disk being installed, but it is ours: not a sign of a live system
 mkdir -p "${T}/sys/block/loop0/loop"; echo "${MOUNTPOINT}/porteux/changes.dat" > "${T}/sys/block/loop0/loop/backing_file"
 _live() { ( whole_disk_of() { echo /dev/zz; }; same_device() { [[ "$1" == "$2" ]]; }; if SYSFS="${T}/sys" PROC_MOUNTS="${T}/mounts" _live_system_on /dev/zz; then echo live; else echo no; fi ); }

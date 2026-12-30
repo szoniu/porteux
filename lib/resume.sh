@@ -179,6 +179,9 @@ _copy_resume_data() {
     rm -rf "${CHECKPOINT_DIR}"
     mkdir -p "${CHECKPOINT_DIR}"
     cp -a "${root}${CHECKPOINT_DIR_SUFFIX}/." "${CHECKPOINT_DIR}/" || return 1
+    # On a FAT32 that a PorteuX medium has mounted they belong to uid 1000. Kept, the owner
+    # stopped them on the way back to the disk, and the finished system had no mark of it.
+    chown -R "$(id -u):$(id -g)" "${CHECKPOINT_DIR}" || return 1
 
     RESUME_FSTAB=$(cat "${root}/etc/fstab" 2>/dev/null) || RESUME_FSTAB=""
     RESUME_HAS_CONFIG=0
