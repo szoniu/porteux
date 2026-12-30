@@ -37,7 +37,7 @@ _ask_changes_file_size() {
     if ! changes_file_size_ok "${size}" "${max}"; then size=$(changes_file_default "${part}"); fi
     while true; do
         size=$(dialog_inputbox "Size of the Changes" \
-            "FAT32 cannot hold the changes as a folder, so they go into one file.\nSettings, installed programs and everything in the home directory\nhave to fit in it, and it does not grow by itself.\n\nSize in MiB, from ${CHANGES_FILE_MIN_MIB} to ${max}:" "${size}") || return 1
+            "FAT32 cannot hold the changes as a folder, so they go into one file.\nSettings, installed programs and everything in the home directory\nhave to fit in it, and it does not grow by itself.\n\nFAT32 has no permissions either: every user of this system, and\neverybody who gets the stick, can read and change all of it, the\npasswords included. If that matters, take ext4.\n\nSize in MiB, from ${CHANGES_FILE_MIN_MIB} to ${max}:" "${size}") || return 1
         if changes_file_size_ok "${size}" "${max}"; then break; fi
         dialog_msgbox "Size of the Changes" "'${size}' is not a number from ${CHANGES_FILE_MIN_MIB} to ${max}. A file on FAT32\ncannot reach 4 GiB (4096 MiB)." || true
     done

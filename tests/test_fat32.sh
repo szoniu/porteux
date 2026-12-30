@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # tests/test_fat32.sh — PorteuX on a FAT32 partition: the changes live in a file
 #
-# FAT32 has no owners, permissions or links. The stubs below refuse what the kernel
-# refuses there (measured in a machine, 30.12.2026), so a "cp -a" to the target fails here
-# as well. Commands are stubbed, not installer functions.
+# FAT32 has no owners, permissions or links. The kernel says nothing to a chmod there, but
+# refuses another owner, and the files of the ISO belong to uid 1000 (measured in a machine,
+# 30.12.2026). Commands are stubbed, not installer functions.
 set -Eeuo pipefail
 shopt -s inherit_errexit   # as in install.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,13 +25,6 @@ assert_eq() {
 FS=vfat                 # what the target is
 MOUNTED="${T}/mounted"  # directories something is mounted at
 _on_target() { [[ "$1" == "${MOUNTPOINT}" || "$1" == "${MOUNTPOINT}"/* ]] && [[ "$1/" != "${MOUNTPOINT}/porteux/changes/"* || -z "$(grep -x "${MOUNTPOINT}/porteux/changes" "${MOUNTED}")" ]]; }
-_refused() { [[ "${FS}" == vfat ]] && _on_target "${1%/}"; }
-cp() {
-    local a
-    command cp "$@" || return
-    if _refused "${*: -1}"; then for a in "$@"; do case "${a}" in -a|-p|--preserve*) echo "cp: failed to preserve ownership: Operation not permitted" >&2; return 1 ;; esac; done; fi
-}
-ln() { if _refused "${*: -1}"; then echo "ln: Operation not permitted" >&2; return 1; fi; command ln "$@"; }
 stat() { if [[ "$*" == "-f -c %T "* ]]; then if _on_target "${*: -1}" && [[ "${FS}" == vfat ]]; then echo msdos; else echo ext2/ext3; fi; else command stat "$@"; fi; }
 findmnt() { case "$*" in "-nro FSTYPE ${MOUNTPOINT}") echo "${FS}" ;; "-nro SOURCE ${MOUNTPOINT}") echo /dev/zz2 ;; *) return 1 ;; esac; }
 mountpoint() { grep -qx "${*: -1}" "${MOUNTED}"; }
@@ -100,19 +93,22 @@ assert_eq "…ext4 as before" "mount /dev/zz2 M" "$(_mount ext4)"
 assert_eq "--resume checks it first: after a power cut it can turn read-only in the middle" "fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(_mount vfat 1)"
 assert_eq "a PorteuX medium has mounted it open to everybody, and a second mount would be like that too" "umount /mnt/zz2|fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(ELSEWHERE=/mnt/zz2 _mount vfat 1)"
 assert_eq "…somebody uses it there: it stops" "STOPPED|umount /mnt/zz2" "$(ELSEWHERE=/mnt/zz2 BUSY=1 _mount vfat 1 | paste -sd'|')"
+# _by_hand <owner and mode> — the manual scheme, the root mounted already
+_by_hand() { ( _reset; MODE_NOW="$1"; stat() { if [[ "$1" == -c ]]; then echo "${MODE_NOW}"; else echo msdos; fi; }; blkid() { echo vfat; }; same_device() { :; }; swapon() { :; }; _keep_mounts_here() { :; }; findmnt() { return 1; }
+    mount_filesystems >/dev/null 2>&1; grep -v '/boot/efi' "${T}/did" | sed "s|${MOUNTPOINT}|M|" | paste -sd'|' ) || true; }
+assert_eq "mounted by hand and open to everybody: mounted again, only for root" "umount M|mount -o umask=077 /dev/zz2 M" "$(_by_hand "0 755")"
+assert_eq "…as it should be: left alone" "" "$(_by_hand "0 700")"
 _reset; mkdir -p "${C}"; echo "${C}" >> "${MOUNTED}"; printf '%s\n' "/dev/zz2 ${MOUNTPOINT} vfat rw 0 0" "/dev/loop0 ${C} ext4 rw 0 0" > "${T}/mounts"; : > "${T}/did"
 PROC_MOUNTS="${T}/mounts" unmount_filesystems >/dev/null 2>&1
 assert_eq "at the end the file is closed before the partition, and not lazily" "umount ${C}|umount ${MOUNTPOINT}" "$(paste -sd'|' "${T}/did")"
 
 echo "=== --resume ==="
-_reset; touch "${T}/cp/disks" "${T}/cp/iso_extract"; checkpoint_migrate_to_target >/dev/null 2>&1
-assert_eq "the checkpoints get to the disk, or a power cut takes them" "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX} disks iso_extract" "${CHECKPOINT_DIR} $(command ls "${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}" 2>/dev/null | paste -sd' ')"
-# _valid <file there?> [VAR=value] — is the checkpoint of the phase good?
-_valid() { ( _reset; touch "${T}/cp/persistence"; if [[ "$1" == there ]]; then echo x > "${MOUNTPOINT}/porteux/changes.dat"; fi; for v in "${@:2}"; do export "${v?}"; done
-    if checkpoint_validate persistence >/dev/null 2>&1; then echo good; else echo again; fi; grep -c '^mount' "${T}/did" || true ) | paste -sd' '; }
-assert_eq "the file is opened again for the phases that are left" "good 1" "$(_valid there)"
-assert_eq "…it is gone or cannot be opened: made again" "again 0|again 1" "$(_valid gone)|$(_valid there NO_MOUNT=1)"
-assert_eq "…nothing to open without persistence" "good 0" "$(_valid gone PERSISTENCE_MODE=none)"
+# _valid <filesystem> [VAR=value] — is the checkpoint of the phase good?
+_valid() { ( _reset; FS="$1"; touch "${T}/cp/persistence"; echo x > "${MOUNTPOINT}/porteux/changes.dat"; for v in "${@:2}"; do export "${v?}"; done
+    if checkpoint_validate persistence >/dev/null 2>&1; then echo good; else echo again; fi; cat "${T}/did" ) | paste -sd' '; }
+# An ext4 somebody has put there could have etc -> /etc in it, and root would write into the live system
+assert_eq "a file that is there already is never mounted: it is made anew" "again" "$(_valid vfat)"
+assert_eq "…a folder on ext4 is kept, and without persistence there is nothing to make" "good good" "$(_valid ext4) $(_valid vfat PERSISTENCE_MODE=none)"
 _reset; touch "${T}/cp/"{disks,iso_extract,bootloader,optional_modules,system_config,users,umpc_quirks}; echo half > "${MOUNTPOINT}/porteux/changes.dat"; _setup PERSISTENCE_SIZE_MIB=600
 assert_eq "a new file is empty, so what was written into the old one is done again" "bootloader disks iso_extract" "$(command ls "${T}/cp" | paste -sd' ')"
 # _found <fstype> — a root owned by somebody else, as FAT32 shows it when it is mounted so
@@ -125,6 +121,12 @@ _found() { ( d="${T}/f"; rm -rf "${d}"; mkdir -p "${d}${CHECKPOINT_DIR_SUFFIX}";
 assert_eq "an interrupted installation on FAT32 is found" "/dev/zz2 vfat" "$(_found vfat)"
 assert_eq "…also mounted by a PorteuX medium, where all files belong to uid 1000" "/dev/zz2 vfat" "$(_found vfat theirs)"
 assert_eq "…on ext4 the owner still counts" "none" "$(_found ext4 theirs)"
+# _take <NON_INTERACTIVE> <answer> [fstype] — what is done with the one that was found
+_take() { ( NON_INTERACTIVE="$1"; answer="$2"; _RESUME_CANDIDATES=("/dev/zz2 ${3:-vfat}"); RESUME_FOUND_PARTITION=""; dialog_yesno() { echo asked >> "${T}/did"; [[ "${answer}" == yes ]]; }; : > "${T}/did"
+    get_uuid() { echo U; }; with_installed_root() { :; }; _take_candidate >/dev/null 2>&1 || true; echo "${RESUME_FOUND_PARTITION:-none} $(cat "${T}/did")" ); }
+assert_eq "FAT32 does not say who has written the config, so that is asked" "/dev/zz2 asked|none asked" "$(_take 0 yes)|$(_take 0 no)"
+assert_eq "…and without anybody to ask it is not taken" "none " "$(_take 1 yes)"
+assert_eq "…on ext4 the owner has answered" "/dev/zz2 " "$(_take 1 no ext4)"
 assert_eq "blkid says vfat, the installer fat32" "fat32 fat32 ext4 btrfs" "$( ( RESUME_FOUND_FSTYPE=vfat SWAP_TYPE=none; resume_keep_layout; echo "${FILESYSTEM}" ) ) $(for f in vfat ext3 btrfs; do filesystem_name "$f"; done | paste -sd' ')"
 # The file is on the disk being installed, but it is ours: not a sign of a live system
 mkdir -p "${T}/sys/block/loop0/loop"; echo "${MOUNTPOINT}/porteux/changes.dat" > "${T}/sys/block/loop0/loop/backing_file"

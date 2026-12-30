@@ -62,19 +62,11 @@ changes_file_default() {
     echo "${size}"
 }
 
-# changes_file_open — Mount the file with the changes where the folder is on other
-# filesystems, so that the phases which write there need not know about it
-changes_file_open() {
-    local dir="${MOUNTPOINT}/${PORTEUX_CHANGES_DIR}" file="${MOUNTPOINT}/${PORTEUX_CHANGES_FILE}"
-    if mountpoint -q "${dir}" 2>/dev/null; then return 0; fi
-    [[ -s "${file}" ]] || return 1
-    mkdir -p "${dir}"
-    mount -t ext4 -o loop "${file}" "${dir}"
-}
-
 # _make_changes_file — The file with the changes, for a system on FAT32 (porteux#5)
 #
-# FAT32 knows no holes in a file, so all of it is written, zeros included.
+# Mounted where the folder is on other filesystems, so that the phases which write there
+# need not know about it. FAT32 knows no holes in a file, so all of it is written, zeros
+# included.
 _make_changes_file() {
     local target="$1" part size max cp_name
     local file="${target}/${PORTEUX_CHANGES_FILE}" dir="${target}/${PORTEUX_CHANGES_DIR}"
@@ -102,7 +94,8 @@ _make_changes_file() {
     try "Formatting the file for the changes" mkfs.ext4 -q -F -L changes "${file}"
     # "Continue" after an error too: without the file the accounts and all settings would go
     # into a folder that PorteuX does not read
-    if [[ "$(stat -c %s "${file}" 2>/dev/null)" != "$(( size * 1048576 ))" ]] || ! changes_file_open; then
+    mkdir -p "${dir}"
+    if [[ "$(stat -c %s "${file}" 2>/dev/null)" != "$(( size * 1048576 ))" ]] || ! mount -t ext4 -o loop "${file}" "${dir}"; then
         die "The file for the changes could not be made, and without it the system would have neither your account nor your settings. Run ./install.sh --resume to try again."
     fi
     einfo "The changes go into /${PORTEUX_CHANGES_FILE} (${size} MiB)"

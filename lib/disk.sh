@@ -682,7 +682,8 @@ _keep_mounts_here() {
 #
 # FAT32 has no owners or permissions of its own, only those of the mount, and a second mount
 # gets the options of the first. A PorteuX medium mounts every partition it finds, for uid
-# 1000 and open to all: the config with the password hashes would be too, and chmod fails.
+# 1000 and open to all: so would be the config with the password hashes, and cp -a of the
+# checkpoints fails there.
 _prepare_fat_root() {
     local mnt
     while mnt=$(findmnt -nro TARGET -S "${ROOT_PARTITION}" 2>/dev/null | tail -1) && [[ -n "${mnt}" ]]; do
@@ -717,6 +718,12 @@ mount_filesystems() {
     fi
     # From here on the exit trap may unmount it
     _TARGET_MOUNTED=1
+
+    # Mounted by hand for the manual scheme, and open to everybody
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null && is_on_fat "${MOUNTPOINT}" && [[ "$(stat -c '%u %a' "${MOUNTPOINT}")" != "0 700" ]]; then
+        umount "${MOUNTPOINT}/boot/efi" 2>/dev/null || true
+        umount "${MOUNTPOINT}" 2>/dev/null || die "${MOUNTPOINT} is in use, and it is mounted so that everybody can read the passwords which are written there. Unmount it and start again."
+    fi
 
     # btrfs included: no subvolumes on purpose. PorteuX's initrd mounts every
     # partition without subvol= and looks for /porteux/porteux.cfg at the top

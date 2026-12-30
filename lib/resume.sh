@@ -134,7 +134,7 @@ _is_resumable() {
     # Only what root has written: /tmp of another system on this machine is open to
     # all of its users, and what is read here steers the install.
     # FAT32 has no owners, only one that whoever mounts it gives to all the files: a PorteuX
-    # medium says uid 1000. Whoever can write there can change the system itself as well.
+    # medium says uid 1000. So it takes a "yes", see _take_candidate.
     local fat=0
     if is_on_fat "${root}"; then fat=1; fi
     [[ -d "${dir}" && ! -L "${dir}" ]] && [[ ${fat} -eq 1 || -O "${dir}" ]] || return 1
@@ -285,6 +285,18 @@ _take_candidate() {
         for entry in "${_RESUME_CANDIDATES[@]}"; do
             if [[ "${entry%% *}" == "${part}" ]]; then break; fi
         done
+    fi
+    if [[ "${entry##* }" == "vfat" ]]; then
+        # Nothing there tells who has written it, and what is read steers the installation
+        if [[ "${NON_INTERACTIVE:-0}" == "1" ]]; then
+            RESUME_PROBLEM="An interrupted installation was found on ${entry%% *}, which is FAT32, and there everybody could have written it. Run --resume without --non-interactive to confirm it."
+            return 1
+        fi
+        if ! dialog_yesno "Is This Your Installation?" \
+            "${entry%% *} holds an interrupted installation. It is FAT32, and there\nnothing says who has written a file. What it says steers this\ninstallation, also where the boot loader goes.\n\nHave you started it yourself?" "defaultno"; then
+            RESUME_PROBLEM="The installation on ${entry%% *} was not confirmed."
+            return 1
+        fi
     fi
     if ! with_installed_root "${entry%% *}" "${entry##* }" _copy_resume_data "$(get_uuid "${entry%% *}" || true)"; then
         RESUME_PROBLEM="The installation on ${entry%% *} was found, but its data cannot be read."

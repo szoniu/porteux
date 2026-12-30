@@ -468,8 +468,10 @@ checkpoint_validate() {
             # The very file: another desktop or a newer release has another name
             [[ -n "${ISO_URL:-}" && -f "${MOUNTPOINT}/tmp/$(basename "${ISO_URL}")" ]] ;;
         persistence)
-            # On FAT32 the phases after this one write into a file, and it has to be open
-            [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]] || ! target_on_fat || changes_file_open ;;
+            # On FAT32 the phases after this one write into a file, and that is made anew: the
+            # filesystem in it can be from anybody who had the stick, with links that lead
+            # root out of it and into the live system
+            [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]] || ! target_on_fat ;;
         kernel)
             ls "${MOUNTPOINT}/boot/syslinux/vmlinuz" &>/dev/null 2>&1 ;;
         system_config)
@@ -490,9 +492,7 @@ checkpoint_migrate_to_target() {
     local target_dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}" f
     [[ "${CHECKPOINT_DIR}" == "${target_dir}" ]] && return 0
     mkdir -p "${target_dir}" "${CHECKPOINT_DIR}"
-    # Without owners and permissions the second time: FAT32 has none, and left in /tmp of the
-    # live system the checkpoints were gone with the first power cut
-    if cp -a "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null || cp -r "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null; then
+    if cp -a "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null; then
         for f in "${target_dir}"/*; do
             if [[ -f "${f}" && ! -e "${CHECKPOINT_DIR}/${f##*/}" ]]; then rm -f "${f}"; fi
         done
