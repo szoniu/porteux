@@ -61,12 +61,18 @@ _debian() {
     local i; for i in 1 2 3 4 5; do echo "${i}" > "$1/home/${i}"; done; sync "$1/home/5"
 }
 _debian_void() { _debian "$1"; mkdir -p "$1${CHECKPOINT_DIR_SUFFIX}"; touch "$1${CHECKPOINT_DIR_SUFFIX}/"{disks,finalize}; _settle "$1"; echo x > "$1/home/6"; sync "$1/home/6"; }
-# The disks phase as the installer does it, and the power is cut in the next one. A
-# checkpoint is written out by the one after it, so the last one is not there yet.
+# The disks phase as the installer does it, and the power is cut after the next one
 _interrupted() {
     MOUNTPOINT="$1"; CHECKPOINT_DIR="${T}/cp" FILESYSTEM="${fs}"; rm -rf "${CHECKPOINT_DIR}"
-    checkpoint_set preflight; checkpoint_migrate_to_target; checkpoint_set disks; checkpoint_settle; checkpoint_set rootfs
+    checkpoint_set preflight; checkpoint_migrate_to_target; checkpoint_set disks; checkpoint_set rootfs
 } >/dev/null 2>&1
+# …and some way into the next phase: the root directory and /tmp grow, and only the journal
+# has all of it. The number makes every try a little different.
+_later() {
+    local i; _interrupted "$1"
+    for (( i = 0; i < 20 + TRY * 7; i++ )); do mkdir -p "$1/new-directory-${i}/a"; echo x > "$1/tmp/file-${i}"; done
+    sync -f "$1"; for (( i = 0; i < TRY * 3; i++ )); do rmdir "$1/new-directory-${i}/a" "$1/new-directory-${i}"; done; sync "$1/tmp/file-1"
+}
 # A system the installer was only started from: preflight, and no config of its own
 _started_from() { _debian "$1"; mkdir -p "$1${CHECKPOINT_DIR_SUFFIX}"; touch "$1${CHECKPOINT_DIR_SUFFIX}/preflight"; _settle "$1"; echo x > "$1/home/6"; sync "$1/home/6"; }
 _data() { btrfs -q subvolume create "$1/photos" >/dev/null; echo x > "$1/photos/1"; }
@@ -131,8 +137,16 @@ look() {
             ok "…and nothing is written" "${before}" "$(sum "${LOOP}")"
         fi
         gone; crashed ours "${fs}" _interrupted
-        ok "an installation of ours, seconds old, is found" "disks preflight" "$(with_installed_root "${LOOP}" "${fs}" _names)"
+        ok "an installation of ours, seconds old, is found" "disks preflight rootfs" "$(with_installed_root "${LOOP}" "${fs}" _names)"
         ok "…and can be resumed" yes "$(with_installed_root "${LOOP}" "${fs}" _is_resumable "" && echo yes || echo no)"
+        local TRY rc bad="" asked=0
+        for TRY in 1 2 3 4 5 6; do
+            gone; crashed later "${fs}" _later; rc=0
+            with_installed_root "${LOOP}" "${fs}" _is_resumable "" || rc=$?
+            if [[ ${rc} -eq 32 && "${_NEEDS_JOURNAL}" == "${LOOP}" ]]; then asked=$(( asked + 1 )); elif [[ ${rc} -ne 0 ]]; then bad+=" ${TRY}:${rc}"; fi
+        done
+        ok "a phase later it is found, or said to need its journal: never 'nothing there' (void#57)" "" "${bad}"
+        echo "  needed the journal: ${asked} of 6"
         gone
     done
     echo ""; echo "Passed: ${PASS}"; echo "Failed: ${FAIL}"; [[ ${FAIL} -eq 0 ]]
