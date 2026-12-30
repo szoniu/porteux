@@ -94,7 +94,7 @@ gum() {
     if [[ "$(grep -c x "${CASE}/asked")" -ge 3 ]]; then echo "▸" > /dev/tty; fi
     return 1
 }
-echo x > "${CASE}/starting"; rc=0; dialog_yesno "Test" "Turn it on?" || rc=$?; echo "said ${rc}" > "${CASE}/answer"'
+echo x > "${CASE}/starting"; rc=0; dialog_yesno "Test" "Turn it on?" ${DEFAULT:-} || rc=$?; echo "said ${rc}" > "${CASE}/answer"'
 cat > "${T}/installer.sh" <<'INSTALLER'
 #!/usr/bin/env bash
 trap : INT
@@ -158,6 +158,10 @@ _case anykey '' 'x' "${T}/installer.sh" "${T}/message.sh" &
 _case drain '' '\003' "${T}/installer.sh" "${T}/drain.sh" &
 _case plain '' '\003' "${T}/installer.sh" "${T}/plain.sh" &
 _case plainno '' 'n' "${T}/installer.sh" "${T}/plain.sh" &
+_case plainenter '' '\r' "${T}/installer.sh" "${T}/plain.sh" &
+DEFAULT=defaultno _case plaindefno '' '\r' "${T}/installer.sh" "${T}/plain.sh" &
+_case plainesc '' '\e' "${T}/installer.sh" "${T}/plain.sh" &
+_case yesnodef '\r' '\r' "${D}" dialog_yesno "Test" "Turn it on?" defaultno &
 GUM_HANGS=60 _case killed '\003' '' "${T}/installer.sh" "${T}/install-under-test.sh" &
 wait
 
@@ -170,7 +174,7 @@ assert_eq "input box: the default text" "0 porteux" "$(_read input code) $(_read
 assert_eq "keys pressed in the window work as before" "0 b" "$(_read down code) $(_read down answer)"
 
 echo "=== The terminal is left as it was ==="
-for c in radio yesno menu check input down esc ctrlc error message anykey drain plain plainno killed; do
+for c in radio yesno menu check input down esc ctrlc error message anykey drain plain plainno plainenter plaindefno plainesc yesnodef killed; do
     assert_eq "${c}: the same state before and after" "$(_read "${c}" before)" "$(_read "${c}" after)"
     assert_eq "${c}: …which was read at all" "yes" "$([[ "$(_read "${c}" after)" == *:*:* ]] && echo yes || echo no)"
 done
@@ -181,6 +185,9 @@ assert_eq "Ctrl-C in a message box ends the installer" "130 " "$(_read message c
 assert_eq "any other key goes on" "0 went-on" "$(_read anykey code) $(_read anykey answer)"
 assert_eq "Ctrl-C while the buffer is emptied ends the installer" "130 " "$(_read drain code) $(_read drain answer)"
 assert_eq "Ctrl-C in the plain question ends the installer" "130 " "$(_read plain code) $(_read plain answer)"
+assert_eq "a question that is not to be answered by accident opens on No" "1" "$(_read yesnodef code)"
+assert_eq "…also the plain one, where Enter is the default" "said 1 said 0" "$(_read plaindefno answer) $(_read plainenter answer)"
+assert_eq "…and Esc goes back, it is no 'no'" "said 128" "$(_read plainesc answer)"
 assert_eq "the plain question takes an answer" "0 said 1" "$(_read plainno code) $(_read plainno answer)"
 assert_eq "Ctrl-C before the window ends the installer" "130 " "$(_read killed code) $(_read killed answer)"
 

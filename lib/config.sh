@@ -230,9 +230,15 @@ validate_config() {
     fi
 
     # --- Cross-field logic ---
-    if [[ "${SWAP_TYPE:-}" == "file" ]] && \
-       [[ -z "${SWAP_SIZE_MIB:-}" || "${SWAP_SIZE_MIB:-0}" -le 0 ]]; then
+    # By its form: in dd "4G" means 4 Gi blocks of 1 MiB, and that fills the disk
+    if [[ -n "${SWAP_SIZE_MIB:-}" && ! "${SWAP_SIZE_MIB}" =~ ^[0-9]{1,7}$ ]]; then
+        errors+=("SWAP_SIZE_MIB='${SWAP_SIZE_MIB}' — must be a number of MiB, without a unit")
+    elif [[ "${SWAP_TYPE:-}" == "file" && ! "${SWAP_SIZE_MIB:-0}" =~ [1-9] ]]; then
         errors+=("SWAP_TYPE=file requires SWAP_SIZE_MIB > 0")
+    fi
+    # Linux does not swap to a file on FAT, and everybody could read it there
+    if [[ "${SWAP_TYPE:-}" == "file" && "${FILESYSTEM:-}" == "fat32" ]]; then
+        errors+=("SWAP_TYPE=file does not work on FILESYSTEM=fat32")
     fi
 
     if [[ "${PARTITION_SCHEME:-}" == "dual-boot" ]] && \

@@ -82,6 +82,7 @@ _go() {
             if [[ -n "${LEFT}" ]]; then d="${MOUNTPOINT}"; fi
             for c in ${HAS:-}; do touch "${d}${CHECKPOINT_DIR_SUFFIX}/${c}"; done; [[ -z "${OS:-}" ]] || { mkdir -p "${d}/${OS%/*}"; ln -s /gone "${d}/${OS}"; }; "${@:3}" "${d}"; }
         dialog_inputbox() { echo "${TYPED:-}"; }
+        journal_knows_more() { [[ -n "${DIRTY:-}" ]]; }; fstype_on() { echo "${2:-}"; }
         preflight_checks() { :; }
         iso_download() { _t iso; }; _show_phase_status() { :; }; log_relocate_to_target() { :; }
         for v in iso_verify iso_extract bootloader_install persistence_setup modules_download_optional \
@@ -157,6 +158,10 @@ _used() { _go install "" "${R}" root yes PARTITION_SCHEME="$1"; }
 assert_eq "manual scheme, a finished system on the root partition: stop" "STOP" "$(HAS="disks finalize" _used manual)"
 assert_contains "…with a reason" "format the partition" "$(cat "${T}/err")"
 assert_eq "…an interrupted one: the same, --resume is for that" "STOP" "$(HAS="disks users" _used manual)"
+assert_eq "…it cannot be read: that is not \"empty\", and mounting it would write to it" "STOP" "$(UNMOUNTABLE=1 _used manual)"
+assert_contains "…with a reason" "cannot be looked into" "$(cat "${T}/err")"
+assert_eq "…nothing is seen, but it was not shut down properly: stop before mounting it writes to it" "STOP" "$(DIRTY=1 HAS="" _used manual)"
+assert_contains "…with a reason" "was not shut down properly" "$(cat "${T}/err")"
 assert_eq "…a clean one: goes on" "FORMAT mount iso end" "$(HAS="" _used manual)"
 assert_eq "…any other installed system: the same" "STOP" "$(OS=etc/os-release _used manual)"
 assert_eq "…somebody's files: the same" "STOP" "$(OS=home/photos/1.jpg _used manual)"

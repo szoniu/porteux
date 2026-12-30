@@ -33,6 +33,17 @@ cd porteux
 sudo ./install.sh
 ```
 
+### Masz na tym komputerze inny system?
+
+Nośnik PorteuX montuje przy starcie **wszystkie dyski do zapisu**, zanim ruszy instalator. Zahibernowany system (także Windows z włączonym „Szybkim uruchamianiem") może po wybudzeniu uszkodzić swoje pliki. Dlatego:
+
+- wyłącz pozostałe systemy do końca, zamiast je hibernować, **albo**
+- dopisz do parametrów startu nośnika `nohd from=LABEL:PorteuX` (pendrive) lub samo `nohd` (płyta). W menu GRUB-a: `e`, koniec wiersza `linux`, potem Ctrl+X.
+
+`noauto` nie wystarcza, pierwszy etap startu go nie sprawdza. Dyski do odczytu ogląda już instalator, a on niczego na nich nie zapisuje.
+
+Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi obok inny system, dopisuje mu `nohd from=UUID:…`: cudze dyski nie pojawiają się wtedy same w `/mnt`, montujesz je ręcznie albo z menedżera plików. Partycje samego PorteuX są tam, gdzie zawsze (`/usr/local/sbin/porteux-own-disks`). Żeby wrócić do dawnego zachowania, usuń oba parametry z `boot/grub/grub.cfg` i `boot/porteux/porteux.cfg` na partycji EFI.
+
 ## Tryby uruchomienia
 
 ```bash

@@ -13,6 +13,8 @@ RESUME_HAS_CONFIG=0
 RESUME_FSTAB=""
 # RESUME_PROBLEM — why the search ended without an answer (code 3)
 RESUME_PROBLEM=""
+# RESUME_UNREADABLE — partitions that could not be mounted, so not looked into
+RESUME_UNREADABLE=""
 
 # --- Looking at the disks (read-only) ---
 
@@ -33,9 +35,48 @@ _mount_installed_root() {
     else
         mount_untouched "${part}" "${fstype}" "${mp}" || return 1
     fi
-    _is_resumable "$(get_uuid "${part}" || true)" "${mp}" || return 0
+    if ! _is_resumable "$(get_uuid "${part}" || true)" "${mp}"; then
+        _is_half_written "${mp}" || return 0
+        _NEEDS_JOURNAL="${part}"
+        release_untouched "${mp}" || true
+        return 1
+    fi
+    # A dry run writes nothing, not even the journal of our own installation
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then return 0; fi
     release_untouched "${mp}" || return 1
     mount -o "ro${subvol}" "${part}" "${mp}" 2>/dev/null
+}
+
+# _NEEDS_JOURNAL — the partition _mount_installed_root could not read without its journal
+_NEEDS_JOURNAL=""
+
+# _is_half_written — Can the way to our checkpoints not be read in the root directory $1?
+#
+# Without its journal xfs is as it was in the middle of a change: a directory can be there
+# and end with an error when it is opened. That is not "there is nothing" (void#57).
+_is_half_written() {
+    local path error
+    for path in "$1" "$1/tmp" "$1${CHECKPOINT_DIR_SUFFIX}"; do
+        error=$(LC_ALL=C ls -A "${path}" 2>&1 >/dev/null) && continue
+        [[ "${error}" != *"No such file"* && "${error}" != *"ot a directory"* ]]
+        return
+    done
+    return 1
+}
+
+# _replay_journal <partition> <fstype> [its name for the user] — Ask whose it is, and if it is ours, let the kernel
+# put it in order. That writes to it, so never without a "yes".
+_replay_journal() {
+    [[ "${NON_INTERACTIVE:-0}" != "1" && "${DRY_RUN:-0}" != "1" ]] || return 1
+    dialog_yesno "Not Shut Down Properly" \
+        "${3:-$1} ($2) was not shut down properly, so not everything on it can be seen.\n\nIs the interrupted installation on it? Then its journal has to be\nreplayed, and that writes to the partition.\n\nNo = another system is on it, perhaps a hibernated one. It is left alone." "defaultno" || return 1
+    local mp rc=0
+    mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 1
+    RESUME_CHANGED="Only the journal of ${3:-$1} was replayed, as you have allowed."
+    mount -o ro "$1" "${mp}" 2>/dev/null || rc=1
+    if [[ ${rc} -eq 0 ]]; then umount "${mp}" 2>/dev/null || umount -l "${mp}" 2>/dev/null || true; fi
+    rmdir "${mp}" 2>/dev/null || true
+    return "${rc}"
 }
 
 # _existing_root_mount — Where the root of partition $1 is mounted already
@@ -69,9 +110,7 @@ with_installed_root() {
     fi
 
     # The options go by the filesystem, so by the one it has, not by what a config calls it
-    local real
-    real=$(blkid -p -s TYPE -o value "${part}" 2>/dev/null) || real=""
-    fstype="${real:-${fstype}}"
+    fstype=$(fstype_on "${part}" "${fstype}")
     mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 32
     if ! _mount_installed_root "${part}" "${fstype}" "${mp}"; then
         rmdir "${mp}" 2>/dev/null || true
@@ -157,11 +196,17 @@ _copy_resume_data() {
 }
 
 # _scan_filesystems — Look at every filesystem the kernel can see right now
-# Fills _RESUME_CANDIDATES with "partition fstype" and changes nothing else.
+# Fills _RESUME_CANDIDATES with "partition fstype", adds to RESUME_UNREADABLE and
+# changes nothing else.
+# shellcheck disable=SC2120  # as in the other installers, where one container is looked at
 _scan_filesystems() {
-    local part fstype rc
+    local part fstype rc unread entry
+    local -a list=() dirty=()
     _RESUME_CANDIDATES=()
-    while IFS=' ' read -r part fstype; do
+    # First the whole list: a question asked in the loop must not read from it
+    readarray -t list < <(lsblk -lnpo PATH,FSTYPE "$@" 2>/dev/null || true)
+    for entry in "${list[@]}"; do
+        read -r part fstype <<< "${entry}"
         case "${fstype}" in
             ext4|ext3|xfs|btrfs) ;;
             *) continue ;;
@@ -169,15 +214,40 @@ _scan_filesystems() {
         # Never the system this installer is running from
         if findmnt -rn -o TARGET -S "${part}" 2>/dev/null | grep -x '/' >/dev/null; then continue; fi
         rc=0
+        _NEEDS_JOURNAL=""
         with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
+        if [[ ${rc} -eq 32 && "${_NEEDS_JOURNAL}" == "${part}" ]] && _replay_journal "${part}" "${fstype}" "${1:-${part}}"; then
+            rc=0
+            with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
+        fi
+        # A container is closed again after the look, so its partition is named
+        unread="${1:-${part}}"
         if [[ ${rc} -eq 0 ]]; then
             _RESUME_CANDIDATES+=("${part} ${fstype}")
-        elif [[ ${rc} -eq 32 && " ${_RESUME_UNREADABLE:-} " != *" ${part} "* ]]; then
-            _RESUME_UNREADABLE+="${_RESUME_UNREADABLE:+ }${part}"
+        elif [[ ${rc} -eq 1 ]] && ! with_installed_root "${part}" "${fstype}" _has_our_checkpoints && journal_knows_more "${part}" "${fstype}"; then
+            dirty+=("${part} ${fstype} ${unread}")
+        elif [[ ${rc} -eq 32 && " ${RESUME_UNREADABLE} " != *" ${unread} "* ]]; then
+            ewarn "${part} (${fstype}) cannot be mounted, so it is not known what is on it"
+            RESUME_UNREADABLE+="${RESUME_UNREADABLE:+ }${unread}"
         fi
-    done < <(lsblk -lnpo PATH,FSTYPE 2>/dev/null || true)
+    done
+    if [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]; then return 0; fi
+
+    # Nothing was seen. Before that is the answer: a partition that was not shut down
+    # properly can have the checkpoints in its journal only.
+    for entry in "${dirty[@]}"; do
+        read -r part fstype unread <<< "${entry}"
+        if _replay_journal "${part}" "${fstype}" "${unread}"; then
+            if with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)"; then _RESUME_CANDIDATES+=("${part} ${fstype}"); fi
+        elif [[ " ${RESUME_DIRTY:-} " != *" ${unread} "* ]]; then
+            RESUME_DIRTY+="${RESUME_DIRTY:+ }${unread}"
+        fi
+    done
     [[ ${#_RESUME_CANDIDATES[@]} -gt 0 ]]
 }
+
+# _has_our_checkpoints <root directory> — Finished ones too: then nothing has to be looked for
+_has_our_checkpoints() { [[ -d "$1${CHECKPOINT_DIR_SUFFIX}" ]]; }
 
 # _describe_installation — One line about an installation, for the menu
 _describe_installation() {
@@ -227,7 +297,9 @@ try_resume_from_disk() {
     RESUME_HAS_CONFIG=0
     RESUME_FSTAB=""
     RESUME_PROBLEM=""
-    _RESUME_UNREADABLE=""
+    RESUME_UNREADABLE=""
+    RESUME_CHANGED="Nothing was changed."
+    RESUME_DIRTY=""
 
     # Without them the scan sees no disks at all, and "nothing found" would be a lie
     local tool
@@ -238,14 +310,24 @@ try_resume_from_disk() {
         fi
     done
 
+    # It can be there and fail: no list is not "nothing on the disks"
+    if ! lsblk -lnpo PATH,TYPE >/dev/null 2>&1; then
+        RESUME_PROBLEM="The disks could not be listed (lsblk), so it is not known what is on them."
+        return 3
+    fi
+
     einfo "Scanning partitions for previous installation data..."
 
     if _scan_filesystems; then _take_candidate || true; fi
     export RESUME_FOUND_PARTITION RESUME_FOUND_FSTYPE RESUME_HAS_CONFIG
 
     if [[ -z "${RESUME_FOUND_PARTITION}" ]]; then
-        if [[ -z "${RESUME_PROBLEM}" && -n "${_RESUME_UNREADABLE}" ]]; then
-            RESUME_PROBLEM="No interrupted installation was found, but these partitions could not be mounted: ${_RESUME_UNREADABLE}. If it is on one of them, check the filesystem first."
+        # "Nothing found" is an answer only about what could be looked into
+        if [[ -n "${RESUME_UNREADABLE}" ]]; then
+            RESUME_PROBLEM="${RESUME_PROBLEM:-No interrupted installation was found.} These partitions could not be mounted: ${RESUME_UNREADABLE}. If it is on one of them, check the filesystem first."
+        fi
+        if [[ -n "${RESUME_DIRTY}" ]]; then
+            RESUME_PROBLEM="${RESUME_PROBLEM:-No interrupted installation was found.} These partitions were not shut down properly, and what was written to them last cannot be seen without changing them: ${RESUME_DIRTY}. If it is on one of them, run --resume again and say so."
         fi
         if [[ -n "${RESUME_PROBLEM}" ]]; then return 3; fi
         ewarn "No previous installation data found on any partition"
@@ -381,9 +463,9 @@ rebase_on_found_partition() {
 # refresh_detected_oses — Look for the other systems again
 #
 # The recovered list names partitions of the first boot. Only when there was
-# one: after the auto scheme it is empty on purpose.
+# one: after the auto scheme it is empty on purpose. Without a config nobody knows.
 refresh_detected_oses() {
-    if [[ -n "${DETECTED_OSES_SERIALIZED:-}" ]]; then
+    if [[ -n "${DETECTED_OSES_SERIALIZED:-}" || "${RESUME_HAS_CONFIG:-1}" == "0" ]]; then
         WINDOWS_DETECTED=0
         detect_esp
         detect_installed_oses
@@ -393,6 +475,28 @@ refresh_detected_oses() {
         LINUX_DETECTED=0
     fi
     deserialize_detected_oses
+    scheme_from_neighbours
+}
+
+# scheme_from_neighbours — Another system on the disk of the root means dual-boot
+#
+# The auto scheme erases the whole disk, so it cannot have been that one. One on
+# another disk says nothing about how this disk was divided.
+scheme_from_neighbours() {
+    [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] && declare -p DETECTED_OSES >/dev/null 2>&1 || return 0
+    local part disk
+    disk=$(whole_disk_of "${ROOT_PARTITION:-}")
+    for part in "${!DETECTED_OSES[@]}"; do
+        # The half-installed system is not "another system"
+        if is_on_partition "${ROOT_PARTITION:-}" "${part}"; then continue; fi
+        if same_device "$(whole_disk_of "${part}")" "${disk}"; then
+            PARTITION_SCHEME="dual-boot"
+            ESP_REUSE="yes"
+            export PARTITION_SCHEME ESP_REUSE
+            return 0
+        fi
+    done
+    return 0
 }
 
 # --- The wizard opened by --resume (porteux#7) ---
@@ -416,7 +520,7 @@ declare -gA _RESUME_REMEMBERED=()
 resume_remember() {
     local var
     _RESUME_REMEMBERED=()
-    for var in ESP_PARTITION ESP_REUSE SWAP_PARTITION PARTITION_SCHEME; do
+    for var in ESP_PARTITION ESP_REUSE SWAP_TYPE SWAP_SIZE_MIB SWAP_PARTITION PARTITION_SCHEME; do
         if [[ -n "${!var+x}" ]]; then _RESUME_REMEMBERED["${var}"]="${!var}"; fi
     done
 }
@@ -435,22 +539,60 @@ resume_recall() {
     done
 }
 
+# _disk_is_ours — Nothing on the disk being resumed but the root, its ESP and swap?
+#
+# That is what the auto scheme makes. Asked by the partitions, not by the systems found:
+# an encrypted one next to it has no name, and its swap is still its own.
+_disk_is_ours() {
+    [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] || return 1
+    local part type fstype list
+    list=$(lsblk -lnpo PATH,TYPE,FSTYPE "$(resume_disk)" 2>/dev/null) && [[ -n "${list}" ]] || return 1
+    while read -r part type fstype; do
+        if [[ "${type}" != "part" || "${fstype}" == "swap" ]]; then continue; fi
+        if is_on_partition "${RESUME_FOUND_PARTITION:-}" "${part}" || same_device "${ESP_PARTITION:-}" "${part}"; then continue; fi
+        return 1
+    done <<< "${list}"
+    return 0
+}
+
+# _swap_next_to_root — The swap partition on the disk being resumed
+# Returns 1 when there is none, or more than one and nobody can tell which.
+_swap_next_to_root() {
+    local found
+    found=$(lsblk -lnpo PATH,FSTYPE "$(resume_disk)" 2>/dev/null | awk '$2 == "swap" { print $1 }') || found=""
+    [[ -n "${found}" && "${found}" != *$'\n'* ]] || return 1
+    echo "${found}"
+}
+
 # resume_keep_layout — What is on the disk decides, not what the wizard asked
 # The filesystem screens know nothing about an existing installation.
 resume_keep_layout() {
+    # "Swap partition" chosen in the wizard means the one that is there: nothing is
+    # partitioned any more, and without a name the system was left without swap. Next
+    # to another system it can be theirs, so there it takes a "yes".
+    if [[ "${SWAP_TYPE:-}" == "partition" && -z "${SWAP_PARTITION:-}" ]]; then
+        local swap="" reply=0
+        if ! swap=$(_swap_next_to_root); then
+            dialog_msgbox "No Swap Partition" \
+                "No partition will be created now, and $(resume_disk) has none for swap,\nor more than one. The installation goes on without it;\nto have swap, go back and choose a file." || true
+            reply=1
+        elif ! _disk_is_ours; then
+            dialog_yesno "Swap Partition" \
+                "${swap} is the only swap partition on $(resume_disk).\nAnother system on this disk may be using it.\n\nUse it for this one as well?" "defaultno" || reply=$?
+            # Esc is not an reply
+            if [[ ${reply} -gt 1 ]]; then return 1; fi
+        fi
+        if [[ ${reply} -eq 0 ]]; then
+            SWAP_PARTITION="${swap}"
+        else
+            SWAP_PARTITION="" SWAP_TYPE="none" SWAP_SIZE_MIB=""
+        fi
+        export SWAP_PARTITION SWAP_TYPE SWAP_SIZE_MIB
+    fi
+
     FILESYSTEM="${RESUME_FOUND_FSTYPE}"
     # The same driver mounts both, and the installer knows only this name
     if [[ "${FILESYSTEM}" == "ext3" ]]; then FILESYSTEM="ext4"; fi
-    # "Swap partition" chosen again in the wizard means the one that is there
-    if [[ "${SWAP_TYPE:-}" == "partition" && -z "${SWAP_PARTITION:-}" ]]; then
-        SWAP_PARTITION=$(lsblk -lnpo PATH,FSTYPE "$(resume_disk)" 2>/dev/null | awk '$2 == "swap" { print $1 }') || SWAP_PARTITION=""
-        if [[ -z "${SWAP_PARTITION}" || "${SWAP_PARTITION}" == *$'\n'* ]]; then
-            ewarn "No single swap partition on $(resume_disk) — going on without swap"
-            SWAP_PARTITION=""
-            SWAP_TYPE="none"
-        fi
-        export SWAP_PARTITION SWAP_TYPE
-    fi
     export FILESYSTEM
 }
 

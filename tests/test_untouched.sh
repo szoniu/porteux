@@ -256,13 +256,14 @@ fsfreeze() { echo "$1 ${2/#${MOUNTPOINT}/TARGET}" >> "${T}/freeze"; [[ "$1" != -
 sync() { echo "sync" >> "${T}/freeze"; }
 mountpoint() { [[ "${NOT_MOUNTED:-}" != 1 ]]; }
 # The filesystem that is mounted counts, not the one in the config
-_settle() { : > "${T}/freeze"; ( DRY_RUN=0; FILESYSTEM=ext4; eval "findmnt() { echo $1; }"; eval "${2:-}"; checkpoint_settle ) >/dev/null 2>&1; paste -sd'|' - < "${T}/freeze"; }
+_settle() { : > "${T}/freeze"; ( DRY_RUN=0; FILESYSTEM=ext4; CHECKPOINT_DIR="${MOUNTPOINT}/cp"; mkdir -p "${CHECKPOINT_DIR}"; eval "findmnt() { echo $1; }"; eval "${2:-}"; checkpoint_settle ) >/dev/null 2>&1; paste -sd'|' - < "${T}/freeze"; }
 assert_eq "xfs" "sync|-f TARGET|-u TARGET" "$(_settle xfs)"
 assert_eq "ext4" "sync" "$(_settle ext4)"
 assert_eq "btrfs" "sync" "$(_settle btrfs)"
 assert_eq "what was not frozen is not thawed" "sync|-f TARGET" "$(_settle xfs NO_FREEZE=1)"
 # fsfreeze takes any directory: it would stop the disk of the running system
 assert_eq "a dry run freezes nothing" "" "$(_settle xfs DRY_RUN=1)"
+assert_eq "checkpoints still in /tmp: what is mounted there can be the disk of an earlier run" "sync" "$(_settle xfs 'CHECKPOINT_DIR=${T}/cp')"
 assert_eq "nor does a target that is not mounted" "sync" "$(_settle xfs NOT_MOUNTED=1)"
 assert_eq "a live system without findmnt: what the config says" "sync|-f TARGET|-u TARGET" "$(_settle "" 'FILESYSTEM=xfs; findmnt() { return 127; }')"
 unset -f fsfreeze sync mountpoint
@@ -280,5 +281,16 @@ mkdir -p "${T}/tmp"
 out=$( unset UNTOUCHED_LIST; unset -f blockdev findmnt mount umount; TMPDIR="${T}/tmp" bash "${T}/install-under-test.sh" 2>&1 < /dev/null || true )
 assert_eq "cleanup unmounts it and gives it back" "--getro /dev/x1|--setro /dev/x1|umount ${OUT}.dir|--setrw /dev/x1" "$(paste -sd'|' - < "${OUT}")"
 assert_eq "…and leaves nothing behind" "" "$(find "${T}/tmp" -name '*-untouched.*'; find "${T}" -name look-log.dir; grep -o NOT-STOPPED <<< "${out}" || true)"
+
+echo "=== A small live system ==="
+# In a shell of its own: the tools are missing or answer differently there
+_small() { bash -c 'set -euo pipefail; export '"$(sed -n 's/^export \(_[A-Z]*_INSTALLER=1\).*/\1/p' "${BASH_SOURCE[0]}" | head -1)"' LIB_DIR="$1" LOG_FILE=/dev/null; source "$1/constants.sh"; source "$1/logging.sh"; source "$1/utils.sh"; eval "$2"' _ "${LIB_DIR}" "$1" 2>/dev/null; }
+ln -sf /dev/null "${T}/mounted"; printf '%s\n' "/dev/null /mnt/x ext4 rw 0 0" > "${T}/mounts"
+assert_eq "no findmnt: a mounted partition is still in use, and is not made read-only under its user" "used free" \
+    "$(_small "findmnt() { return 127; }; command() { [[ \"\$2\" != findmnt ]] && builtin command \"\$@\"; }; PROC_MOUNTS='${T}/mounts'; for d in '${T}/mounted' /dev/zero; do if _device_in_use \"\$d\"; then echo used; else echo free; fi; done" | paste -sd' ' -)"
+assert_eq "blkid of busybox prints a whole line: not the name of a filesystem" "ext4 xfs" \
+    "$(_small "blkid() { echo '/dev/x1: UUID=\"1\" TYPE=\"ext4\"'; }; fstype_on /dev/x1 ext4; blkid() { echo xfs; }; fstype_on /dev/x1 ext4" | paste -sd' ' -)"
+assert_eq "what the journal can hide: a dirty one yes, a clean one no, one in use no" "yes no no" \
+    "$(_small "_device_in_use() { [[ \"\$1\" == used ]]; }; journal_is_empty() { [[ \"\$1\" == clean ]]; }; for d in dirty clean used; do if journal_knows_more \"\$d\" ext4; then echo yes; else echo no; fi; done" | paste -sd' ' -)"
 
 echo ""; echo "Passed: ${PASS}"; echo "Failed: ${FAIL}"; [[ ${FAIL} -eq 0 ]]

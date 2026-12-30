@@ -305,11 +305,21 @@ _first_file() {
 # look before it is opened.
 _refuse_used_root() {
     [[ "${PARTITION_SCHEME:-auto}" == "manual" && -n "${ROOT_PARTITION:-}" && "${DRY_RUN:-0}" != "1" ]] || return 0
-    local file
+    local file rc=0
     if [[ "${1:-}" == "mounted" ]]; then
         file=$(_first_file "${MOUNTPOINT}")
     else
-        file=$(with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _first_file) || file=""
+        # Closed, it is looked into when it is open and mounted
+        if [[ "$(fstype_on "${ROOT_PARTITION}")" == "crypto_LUKS" ]]; then return 0; fi
+        file=$(with_installed_root "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}" _first_file) || rc=$?
+        # Not readable is not empty: mounting it for the installation would replay the
+        # journal of a system that is perhaps only hibernated
+        if [[ ${rc} -eq 32 ]]; then
+            die "${ROOT_PARTITION} cannot be looked into, so it is not clear whether a system is on it. Nothing was changed. Format the partition, or mount it once by hand."
+        fi
+        if [[ -z "${file}" ]] && journal_knows_more "${ROOT_PARTITION}" "$(fstype_on "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}")"; then
+            die "${ROOT_PARTITION} was not shut down properly, so it is not clear what is on it. Nothing was changed. Format the partition, or mount it once by hand."
+        fi
     fi
     [[ -n "${file}" ]] || return 0
     die "${ROOT_PARTITION} holds a system or other files (${file}), and manual partitioning does not format it. Nothing was changed. To go on with an interrupted installation, run ./install.sh --resume. To install over it, format the partition first."
@@ -396,8 +406,12 @@ _detect_and_handle_resume() {
     [[ "${MODE:-}" == "resume" ]] && no_means="Choose 'No' to stop. Nothing will be changed."
 
     # Non-interactive: default to resume
-    if [[ "${NON_INTERACTIVE:-0}" == "1" ]] || dialog_yesno "Resume Installation" \
-        "Previous installation progress detected:\n\n${completed_list}\nResume from where it left off?\n\n${no_means}"; then
+    local reply=0
+    [[ "${NON_INTERACTIVE:-0}" == "1" ]] || dialog_yesno "Resume Installation" \
+        "Previous installation progress detected:\n\n${completed_list}\nResume from where it left off?\n\n${no_means}" || reply=$?
+    # Esc is not "start fresh", that would format the disk
+    if [[ ${reply} -gt 1 ]]; then die "Nothing was changed. To go on with it, run ./install.sh --resume"; fi
+    if [[ ${reply} -eq 0 ]]; then
         if [[ "${MODE:-}" != "resume" ]]; then
             # The config of this run knows the partitions only when they were given
             # by hand; --resume reads them from the disk.

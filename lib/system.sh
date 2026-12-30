@@ -31,8 +31,116 @@ system_configure() {
     system_set_term_fallback "${config_root}"
     system_set_polkit_wheel_admin "${config_root}"
     system_set_sudoers_wheel "${config_root}"
+    system_set_own_disks "${config_root}"
+    system_set_swap_file "${config_root}"
 
     einfo "System configuration complete"
+}
+
+# _run_at_start <config root> <script> <what it is> — A line for it in rc.local, once
+_run_at_start() {
+    local rc_local="$1/etc/rc.d/rc.local"
+    mkdir -p "$1/etc/rc.d"
+    if [[ ! -f "${rc_local}" ]]; then
+        printf '#!/bin/sh\n# rc.local — executed at the end of each multiuser runlevel\n' > "${rc_local}"
+        chmod 0755 "${rc_local}"
+    fi
+    if ! grep -F "/usr/local/sbin/$2" "${rc_local}" >/dev/null; then
+        printf '\n# PorteuX installer: %s\n[ -x /usr/local/sbin/%s ] && /usr/local/sbin/%s\n' "$3" "$2" "$2" >> "${rc_local}"
+    fi
+}
+
+# system_set_own_disks — The partitions of PorteuX itself under /mnt, as always
+#
+# Started with "nohd" (_leave_disks_alone_params) it mounts nothing there, and then
+# porteux-update-modules finds neither the modules nor the boot config on the ESP.
+system_set_own_disks() {
+    local root="$1" uuids="" part uuid
+    for part in "${ROOT_PARTITION:-}" "${ESP_PARTITION:-}"; do
+        [[ -n "${part}" ]] || continue
+        uuid=$(get_uuid "${part}") || uuid=""
+        if [[ -n "${uuid}" ]]; then uuids+="${uuids:+ }${uuid}"; fi
+    done
+    [[ -n "${uuids}" ]] || return 0
+    mkdir -p "${root}/usr/local/sbin"
+    cat > "${root}/usr/local/sbin/porteux-own-disks" <<OWNEOF
+#!/bin/sh
+# Made by the PorteuX installer. With "nohd" among the boot parameters no disk is mounted,
+# so that other systems on this computer are left alone. The partitions of PorteuX itself:
+for uuid in ${uuids}; do
+    dev=\$(/sbin/blkid -U "\$uuid") || continue
+    dir=/mnt/\${dev##*/}
+    # PorteuX links the partition it runs from there by itself
+    [ -L "\$dir" ] && continue
+    awk -v d="\$dev" -v m="\$dir" '\$1 == d && \$2 == m { found = 1 } END { exit !found }' /proc/mounts && continue
+    mkdir -p "\$dir" && /sbin/mount "\$dev" "\$dir"
+done
+OWNEOF
+    chmod 0755 "${root}/usr/local/sbin/porteux-own-disks"
+    _run_at_start "${root}" porteux-own-disks "its own partitions under /mnt"
+}
+
+# _is_swap_file <file> — Whole and formatted? "Continue" after an error says nothing about it
+_is_swap_file() {
+    [[ -f "$1" && "$(dd if="$1" bs=1 skip=4086 count=10 2>/dev/null | tr -d '\0')" == "SWAPSPACE2" ]]
+}
+
+# _swap_file_skipped <why> — No swap file: said now and at the end of the installation
+_swap_file_skipped() {
+    ewarn "No swap file: $1"
+    printf '%s\t%s\tcmd: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "Swap file: $1" "mkswap" >> "${SKIPPED_LOG}" || true
+}
+
+# system_set_swap_file — The swap file, and what turns it on at every start
+#
+# The file lies on the partition itself, next to /porteux. In the running system that
+# partition is mounted under /mnt by a name that depends on the order of disks, so it is
+# looked for by its UUID.
+system_set_swap_file() {
+    local root="$1" target="${MOUNTPOINT:?MOUNTPOINT not set}"
+    [[ "${SWAP_TYPE:-none}" == "file" ]] || return 0
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then
+        ewarn "Without persistence nothing can turn a swap file on, so none is made"
+        return 0
+    fi
+
+    local file="${target}/swapfile" size="${SWAP_SIZE_MIB:-${SWAP_DEFAULT_SIZE_MIB}}" uuid
+    uuid=$(get_uuid "${ROOT_PARTITION:-}") || uuid=""
+    if [[ -z "${uuid}" ]]; then ewarn "The root partition has no UUID, so no swap file is made"; return 0; fi
+    # From an interrupted run: perhaps only half of it
+    rm -f "${file}"
+    # The system has to have room for its changes as well
+    local free fstype
+    free=$(df -Pm "${target}" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+    if [[ "${free}" =~ ^[0-9]+$ && $(( size + SWAP_FILE_RESERVE_MIB )) -gt ${free} ]]; then
+        _swap_file_skipped "${size} MiB do not fit, only ${free} MiB are free on ${ROOT_PARTITION}"
+        return 0
+    fi
+    fstype=$(findmnt -nro FSTYPE "${target}" 2>/dev/null | tail -1) || fstype=""
+    if [[ "${fstype:-${FILESYSTEM:-}}" == "btrfs" ]]; then
+        try "Creating a swap file of ${size} MiB" btrfs filesystem mkswapfile --size "${size}m" "${file}"
+    else
+        install -m 0600 /dev/null "${file}"
+        try "Creating a swap file of ${size} MiB" dd if=/dev/zero of="${file}" bs=1M count="${size}"
+        try "Formatting the swap file" mkswap "${file}"
+    fi
+    if ! _is_swap_file "${file}"; then
+        rm -f "${file}"
+        _swap_file_skipped "it could not be made"
+        return 0
+    fi
+
+    mkdir -p "${root}/usr/local/sbin"
+    cat > "${root}/usr/local/sbin/porteux-swapfile" <<SWAPEOF
+#!/bin/sh
+# Made by the PorteuX installer: turns on the swap file on the partition PorteuX is on
+dev=\$(/sbin/blkid -U ${uuid}) || exit 1
+dir=\$(awk -v d="\$dev" '\$1 == d { print \$2; exit }' /proc/mounts)
+[ -n "\$dir" ] && [ -f "\$dir/swapfile" ] && exec /sbin/swapon "\$dir/swapfile"
+SWAPEOF
+    chmod 0755 "${root}/usr/local/sbin/porteux-swapfile"
+    _run_at_start "${root}" porteux-swapfile "swap file"
+    einfo "Swap file of ${size} MiB, turned on at every start"
 }
 
 # system_set_sudoers_wheel — Let members of the wheel group run sudo with their
@@ -298,6 +406,17 @@ fi
 # Ensure dirs useradd touches actually exist (PorteuX module trims some).
 mkdir -p /var/spool/mail /var/mail 2>/dev/null || true
 
+# No marker: this is the first boot, or the power went out during it. What useradd and
+# chpasswd were just writing is still there then: a copy of the password hashes, and a
+# lock that would stop them now.
+for f in passwd shadow group gshadow subuid subgid; do
+    rm -f /etc/$f.cio?????? /etc/$f+ /etc/$f.lock
+    # A lock has the number of a process: passwd.4711. passwd.20261230 is somebody's copy
+    for left in /etc/$f.[0-9]*; do
+        case "${left##*.}" in *[!0-9]*|????????*) ;; *) rm -f "$left" ;; esac
+    done
+done
+
 SETUPEOF
 
     # Set root password
@@ -315,39 +434,62 @@ SETUPEOF
     if [[ -n "${user_name}" && -n "${user_hash}" ]]; then
         cat >> "${firstboot_dir}/rc.porteux-setup" <<SETUPEOF
 echo "creating user ${user_name} (requested groups: ${user_groups})..."
-if /usr/bin/id ${user_name} >/dev/null 2>&1; then
-    echo "  already exists"
-else
-    # Filter to groups that actually exist. Distros differ (Slackware has no
-    # 'storage'/'network' groups, Void has no 'plugdev', ...); one missing
-    # group makes useradd refuse the whole call (exit 6).
-    real_groups=""
-    for g in \$(echo "${user_groups}" | tr ',' ' '); do
-        if /usr/bin/getent group "\$g" >/dev/null 2>&1; then
-            real_groups="\${real_groups:+\$real_groups,}\$g"
-        else
-            echo "  skipping non-existent group: \$g"
-        fi
-    done
-    echo "  effective groups: \${real_groups:-<none>}"
-    if [ -n "\$real_groups" ]; then
-        /usr/sbin/useradd -m -G "\$real_groups" -s /bin/bash "${user_name}"
+# Filter to groups that actually exist. Distros differ (Slackware has no
+# 'storage'/'network' groups, Void has no 'plugdev', ...); one missing
+# group makes useradd refuse the whole call (exit 6).
+real_groups=""
+for g in \$(echo "${user_groups}" | tr ',' ' '); do
+    if /usr/bin/getent group "\$g" >/dev/null 2>&1; then
+        real_groups="\${real_groups:+\$real_groups,}\$g"
     else
-        /usr/sbin/useradd -m -s /bin/bash "${user_name}"
+        echo "  skipping non-existent group: \$g"
+    fi
+done
+echo "  effective groups: \${real_groups:-<none>}"
+uid=\$(/usr/bin/id -u ${user_name} 2>/dev/null)
+ours=yes
+if [ -z "\$uid" ]; then
+    # Its group can be there already, and useradd would refuse to make it again
+    own=""
+    /usr/bin/getent group "${user_name}" >/dev/null 2>&1 && own="-g ${user_name}"
+    if [ -n "\$real_groups" ]; then
+        /usr/sbin/useradd -m \$own -G "\$real_groups" -s /bin/bash "${user_name}"
+    else
+        /usr/sbin/useradd -m \$own -s /bin/bash "${user_name}"
     fi
     echo "  useradd rc=\$?"
+elif [ "\$uid" -ge 1000 ] && [ "\$uid" -lt 60000 ]; then
+    # Perhaps half-made: useradd writes /etc/passwd first, the group and /home after it
+    echo "  already exists, completing it"
+    gid=\$(/usr/bin/id -g ${user_name})
+    /usr/bin/getent group "\$gid" >/dev/null 2>&1 || /usr/sbin/groupadd -g "\$gid" ${user_name}
+    [ -z "\$real_groups" ] || /usr/sbin/usermod -a -G "\$real_groups" ${user_name}
+    home=\$(/usr/bin/getent passwd ${user_name} | cut -d: -f6)
+    if [ -n "\$home" ]; then
+        mkdir -p "\$home"
+        [ -n "\$(ls -A "\$home")" ] || cp -a /etc/skel/. "\$home/"
+        chown -R ${user_name}:"\$gid" "\$home" && chmod 700 "\$home"
+        echo "  home rc=\$?"
+    fi
+else
+    # Nobody is meant to log in as "daemon": it gets no password either
+    echo "  already exists, an account of the system: left alone"
+    ours=no
 fi
-echo "setting password for ${user_name}..."
-echo '${user_name}:${user_hash}' | /usr/sbin/chpasswd -e
-echo "  chpasswd rc=\$?"
+if [ "\$ours" = yes ]; then
+    echo "setting password for ${user_name}..."
+    echo '${user_name}:${user_hash}' | /usr/sbin/chpasswd -e
+    echo "  chpasswd rc=\$?"
+    /usr/bin/id -u ${user_name} >/dev/null 2>&1 || incomplete=yes
+fi
 
 SETUPEOF
     fi
 
     cat >> "${firstboot_dir}/rc.porteux-setup" <<'SETUPEOF'
-# Always set the marker — logs above show what actually happened. Manual
-# retry: rm -f /etc/.porteux-installer-firstboot-done && sh /etc/rc.d/rc.porteux-setup
-touch "$MARKER"
+# The logs above show what actually happened. Without the account it is tried again at
+# the next start. By hand: rm -f /etc/.porteux-installer-firstboot-done && sh /etc/rc.d/rc.porteux-setup
+if [ "$incomplete" = yes ]; then echo "there is no account, trying again at the next start"; else touch "$MARKER"; fi
 echo "[$(date '+%F %T')] porteux first-boot setup complete"
 SETUPEOF
 

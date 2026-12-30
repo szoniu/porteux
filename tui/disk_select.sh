@@ -119,7 +119,7 @@ Please use manual partitioning instead."
   ${os_name}\n\n\
 Shrinking this partition will resize the filesystem.\n\
 Data should be preserved, but there is always a risk.\n\n\
-Are you sure you want to shrink this partition?" \
+Are you sure you want to shrink this partition?" "defaultno" \
             || return "${TUI_BACK}"
     fi
 
@@ -210,7 +210,7 @@ Enter size in MiB:" \
   Current size: ${total_mib} MiB\n\
   New size:     ${new_part_size} MiB\n\
   Freed space:  ${void_size_mib} MiB (for PorteuX)\n\n\
-Proceed with shrink?" \
+Proceed with shrink?" "defaultno" \
         || return "${TUI_BACK}"
 
     # Export results
@@ -264,18 +264,21 @@ _keep_resumed_disk() {
         PARTITION_SCHEME="dual-boot"
         ESP_REUSE="yes"
     fi
-    # Next to another system it is a dual-boot, whatever was guessed from the disks:
-    # only then does the boot loader look for the others
-    if declare -p DETECTED_OSES >/dev/null 2>&1; then
-        local os
-        for os in "${!DETECTED_OSES[@]}"; do
-            is_on_partition "${ROOT_PARTITION}" "${os}" && continue
-            PARTITION_SCHEME="dual-boot"
-            ESP_REUSE="yes"
-        done
-    fi
     PARTITION_SCHEME="${PARTITION_SCHEME:-auto}"
     export ROOT_PARTITION PARTITION_SCHEME ESP_PARTITION ESP_REUSE
+    scheme_from_neighbours
+
+    # Known from fstab: a preset must not turn it into something else. Not known, but
+    # this disk was divided by the auto scheme: a swap partition on it was asked for.
+    if [[ -n "${_RESUME_REMEMBERED[SWAP_TYPE]:-}" ]]; then
+        resume_recall SWAP_TYPE SWAP_SIZE_MIB
+    elif [[ -z "${SWAP_TYPE:-}${SWAP_PARTITION:-}" ]] && _disk_is_ours; then
+        local swap
+        if swap=$(_swap_next_to_root); then
+            SWAP_TYPE="partition" SWAP_PARTITION="${swap}"
+            export SWAP_TYPE SWAP_PARTITION
+        fi
+    fi
 
     dialog_msgbox "Resuming" \
         "The interrupted installation on ${disk} will be continued.\n\n\
@@ -449,7 +452,7 @@ Type ERASE in the next dialog to confirm."
             export ESP_REUSE
 
             dialog_yesno "WARNING: Data Destruction" \
-                "Auto-partitioning will DESTROY ALL DATA on:\n\n  ${TARGET_DISK}\n\nAre you sure?" \
+                "Auto-partitioning will DESTROY ALL DATA on:\n\n  ${TARGET_DISK}\n\nAre you sure?" "defaultno" \
                 || return "${TUI_BACK}"
             ;;
         manual)
@@ -471,19 +474,22 @@ You will then be asked to specify partition paths."
                 "Enter the path to the root partition:" \
                 "/dev/${TARGET_DISK##*/}2") || return "${TUI_BACK}"
 
-            if dialog_yesno "Swap Partition" "Did you create a swap partition?"; then
+            local answer=0
+            dialog_yesno "Swap Partition" "Did you create a swap partition?" || answer=$?
+            # Esc goes back
+            if [[ ${answer} -gt 1 ]]; then return "${TUI_BACK}"; fi
+            if [[ ${answer} -eq 0 ]]; then
                 SWAP_PARTITION=$(dialog_inputbox "Swap Partition" \
                     "Enter the path to the swap partition:" \
                     "/dev/${TARGET_DISK##*/}3") || return "${TUI_BACK}"
                 export SWAP_PARTITION
             fi
 
-            local esp_reuse="no"
-            if dialog_yesno "ESP Reuse" \
-                "Is this an existing ESP with other bootloaders? (e.g., Windows)"; then
-                esp_reuse="yes"
-            fi
-            ESP_REUSE="${esp_reuse}"
+            answer=0
+            dialog_yesno "ESP Reuse" \
+                "Is this an existing ESP with other bootloaders? (e.g., Windows)" || answer=$?
+            if [[ ${answer} -gt 1 ]]; then return "${TUI_BACK}"; fi
+            if [[ ${answer} -eq 0 ]]; then ESP_REUSE="yes"; else ESP_REUSE="no"; fi
 
             export ESP_PARTITION ROOT_PARTITION ESP_REUSE
             ;;
