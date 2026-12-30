@@ -304,8 +304,10 @@ preflight_checks() {
     # after the disk had been partitioned.
     if [[ -z "${ISO_URL:-}" ]] && ! checkpoint_reached "iso_extract"; then iso_get_url; fi
     # It would install to the end and not start
-    if ! is_efi && [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-([0-9]+)\. && ${BASH_REMATCH[1]} -ge 3 ]]; then
-        die "This computer was started in BIOS mode, and PorteuX ${BASH_REMATCH[1]} cannot be installed that way yet (porteux#5). Nothing was changed. Start it in UEFI mode, or set ISO_URL to an ISO of PorteuX 2.9."
+    if ! is_efi; then
+        local problem
+        problem=$(bios_problem)
+        if [[ -n "${problem}" ]]; then die "${problem} Nothing was changed."; fi
     fi
 
     einfo "Preflight checks passed"

@@ -58,7 +58,7 @@ Installation aborted. No changes were made to any disk."
         msg+="Boot mode: UEFI\n"
     else
         msg+="Boot mode: BIOS (Legacy)\n"
-        warnings+=("BIOS boot detected — only PorteuX 2.9 and older can be installed this way")
+        warnings+=("BIOS boot detected — PorteuX can only take a whole disk this way. To install next to another system, start in UEFI mode")
     fi
 
     # PorteuX has done that before anybody could ask it not to

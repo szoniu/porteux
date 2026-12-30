@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bootloader.sh — Bootloader installation for PorteuX (syslinux/GRUB)
+# bootloader.sh — Bootloader installation for PorteuX (GRUB since 3.0, syslinux before)
 source "${LIB_DIR}/protection.sh"
 
 # _umpc_kernel_cmdline — Echo the UMPC panel-rotation kernel parameters when a
@@ -35,22 +35,32 @@ bootloader_install() {
     einfo "Bootloader installation complete"
 }
 
-# _bootloader_install_efi — Configure EFI boot using the ISO's bundled EFI
-# syslinux. PorteuX up to 2.x ships NO GRUB (3.0 does, see below): iso/EFI/BOOT/ contains bootx64.efi + *.c32 +
+# _bootloader_install_efi — The boot files on the ESP and an entry in the firmware
+_bootloader_install_efi() {
+    if [[ ! -d "${MOUNTPOINT}/EFI/BOOT" ]]; then
+        ewarn "No /EFI/BOOT in extracted ISO — EFI boot may need manual setup"
+        return 0
+    fi
+    _copy_boot_files
+
+    # Register a firmware boot entry (best-effort; the removable-media fallback
+    # path /EFI/BOOT/bootx64.efi boots even without it).
+    _configure_efi_boot_entry
+}
+
+# _copy_boot_files — Loader, kernel and boot config on the ESP. In BIOS mode the same
+# partition is there, and the loader in the MBR reads the same files from it.
+#
+# PorteuX up to 2.x ships NO GRUB (3.0 does, see below): iso/EFI/BOOT/ contains bootx64.efi + *.c32 +
 # ldlinux.e64 + syslinux.cfg, and that syslinux.cfg does
 # `INCLUDE ../../boot/syslinux/porteux.cfg`. The INCLUDE path is relative to the
 # loader, so the ESP must hold BOTH /EFI/BOOT and /boot/syslinux. All boot config
 # lives in porteux.cfg — the single source of truth shared with the BIOS path.
-_bootloader_install_efi() {
+_copy_boot_files() {
     local target="${MOUNTPOINT}"
     local esp="${target}/boot/efi"
 
-    einfo "Configuring EFI boot (syslinux)..."
-
-    if [[ ! -d "${target}/EFI/BOOT" ]]; then
-        ewarn "No /EFI/BOOT in extracted ISO — EFI boot may need manual setup"
-        return 0
-    fi
+    einfo "Copying boot files to the FAT partition..."
 
     mkdir -p "${esp}"
 
@@ -91,10 +101,6 @@ _bootloader_install_efi() {
     # there (upstream's changes=EXIT:) reads like the install lost persistence.
     _apply_boot_config "${esp}"
     _apply_boot_config "${target}"
-
-    # Register a firmware boot entry (best-effort; the removable-media fallback
-    # path /EFI/BOOT/bootx64.efi boots even without it).
-    _configure_efi_boot_entry
 }
 
 # _configure_efi_boot_entry — Create EFI boot entry using efibootmgr
@@ -128,56 +134,93 @@ _configure_efi_boot_entry() {
     einfo "EFI boot entry created"
 }
 
-# _bootloader_install_bios — Install syslinux for BIOS systems
-_bootloader_install_bios() {
-    local target="${MOUNTPOINT}"
-    local disk="${TARGET_DISK:?TARGET_DISK not set}"
+# Also shown by the wizard, which offers no other scheme in BIOS mode
+readonly BIOS_WHOLE_DISK="In BIOS mode PorteuX can only take a whole disk: its boot loader goes to the start of the disk and would replace the one of another system. To install next to another system, start this computer in UEFI mode."
 
-    einfo "Configuring syslinux for BIOS boot..."
-
-    # PorteuX ISO includes syslinux configuration
-    if [[ -d "${target}/boot/syslinux" ]]; then
-        einfo "Syslinux configuration found in ISO"
-
-        # Install syslinux MBR (if available)
-        if command -v syslinux &>/dev/null; then
-            # Install syslinux to the partition
-            try "Installing syslinux" syslinux --install "${ROOT_PARTITION}"
-
-            # Install MBR
-            local mbr_bin=""
-            local mbr_search=(
-                "/usr/lib/syslinux/bios/mbr.bin"
-                "/usr/share/syslinux/mbr.bin"
-                "/usr/lib/syslinux/mbr/mbr.bin"
-            )
-            local p
-            for p in "${mbr_search[@]}"; do
-                if [[ -f "${p}" ]]; then
-                    mbr_bin="${p}"
-                    break
-                fi
-            done
-
-            if [[ -n "${mbr_bin}" ]]; then
-                try "Installing syslinux MBR" dd bs=440 count=1 conv=notrunc if="${mbr_bin}" of="${disk}"
-                einfo "Syslinux MBR installed from ${mbr_bin}"
-            else
-                ewarn "syslinux MBR binary not found — MBR may need manual installation"
-            fi
-        elif command -v extlinux &>/dev/null; then
-            # extlinux as fallback
-            try "Installing extlinux" extlinux --install "${target}/boot/syslinux"
-            einfo "extlinux installed"
-        else
-            ewarn "Neither syslinux nor extlinux found"
-            ewarn "You may need to install syslinux manually"
-        fi
-
-        _apply_boot_config "${target}"
-    else
-        ewarn "No syslinux directory found in ISO — bootloader may need manual setup"
+# bios_problem — Why this installation would not start in BIOS mode. Nothing: it would.
+bios_problem() {
+    if [[ "${PARTITION_SCHEME:-auto}" != "auto" ]]; then
+        echo "${BIOS_WHOLE_DISK}"
+    elif [[ "${_KEEP_DISK:-0}" == "1" && "$(_partition_table_of "${TARGET_DISK:-}")" == "gpt" ]]; then
+        echo "The interrupted installation was started in UEFI mode, and this computer is now in BIOS mode. Start it in UEFI mode to go on."
+    elif [[ "$(blockdev --getss "${TARGET_DISK:-}" 2>/dev/null || echo 512)" != "512" ]]; then
+        echo "${TARGET_DISK} does not have sectors of 512 bytes, and the boot loader of PorteuX cannot start from such a disk in BIOS mode."
     fi
+}
+
+# _partition_table_of <disk> — dos or gpt
+_partition_table_of() {
+    sfdisk --dump "$1" 2>/dev/null | awk '$1 == "label:" { print $2; exit }' || true
+}
+
+# _bootloader_install_bios — The boot files on the FAT partition and a loader at the start
+# of the disk
+#
+# Both come from the ISO: no live system has a syslinux or a GRUB that fits. The FAT
+# partition is there as in UEFI mode, so the root can be anything the kernel reads.
+_bootloader_install_bios() {
+    local disk="${TARGET_DISK:?TARGET_DISK not set}"
+    local boot="${MOUNTPOINT}/boot"
+
+    einfo "Configuring BIOS boot..."
+    if [[ "$(_partition_table_of "${disk}")" != "dos" ]]; then
+        die "${disk} has a GPT partition table, and PorteuX does not start from one in BIOS mode. The boot loader was not installed. Start this computer in UEFI mode and run ./install.sh --resume"
+    fi
+    _copy_boot_files
+    if [[ -f "${boot}/grub/boot.img" && -f "${boot}/grub/core.img" ]]; then
+        _install_grub_mbr "${disk}" "${boot}/grub"
+    elif [[ -f "${boot}/porteux-installer-for-linux.run" ]]; then
+        _install_extlinux_mbr "${disk}" "${boot}/porteux-installer-for-linux.run"
+    else
+        die "There is no boot loader for BIOS in this ISO, the system would not start. Take an ISO of PorteuX 3.0 or later."
+    fi
+}
+
+# _install_grub_mbr <disk> <directory> — boot.img and core.img of PorteuX 3.0
+#
+# What grub-install does, and the installer of upstream (in /boot of the ISO): core.img in
+# the sectors from 1 on, boot.img in the first one, but without bytes 3-89, where some
+# BIOSes keep the parameters of the disk, and without the partition table (from 440).
+# Two NOPs at 102 turn off the workaround for BIOSes that give a wrong drive number: GRUB
+# writes them for every hard disk.
+_install_grub_mbr() {
+    local disk="$1" boot_img="$2/boot.img" core_img="$2/core.img" sectors first mbr
+    sectors=$(( ($(stat -c %s "${core_img}") + 511) / 512 ))
+    first=$(sfdisk --dump "${disk}" 2>/dev/null | sed -n 's/.*start= *\([0-9]*\).*/\1/p' | sort -n | head -1) || first=""
+    if [[ ! "${first}" =~ ^[0-9]+$ || ${first} -le ${sectors} ]]; then
+        die "The boot loader (${sectors} sectors) does not fit before the first partition of ${disk}, which begins at sector ${first:-?}"
+    fi
+
+    mbr=$(mktemp "${TMPDIR:-/tmp}/porteux-mbr.XXXXXX")
+    try "Reading the first sector of ${disk}" dd if="${disk}" of="${mbr}" bs=512 count=1 status=none
+    {
+        dd if="${boot_img}" bs=1 count=3
+        dd if="${mbr}" bs=1 skip=3 count=87
+        dd if="${boot_img}" bs=1 skip=90 count=12
+        printf '\220\220'
+        dd if="${boot_img}" bs=1 skip=104 count=336
+    } > "${mbr}.new" 2>/dev/null
+    try "Installing GRUB on ${disk}" dd if="${core_img}" of="${disk}" bs=512 seek=1 conv=notrunc,fsync status=none
+    try "Writing the first sector of ${disk}" dd if="${mbr}.new" of="${disk}" bs=440 count=1 conv=notrunc,fsync status=none
+    if ! cmp -s -n "$(stat -c %s "${core_img}")" "${core_img}" <(dd if="${disk}" bs=512 skip=1 count="${sectors}" status=none) ||
+       ! cmp -s -n 440 "${mbr}.new" "${disk}"; then
+        ewarn "The boot loader could not be read back from ${disk} as it was written: PorteuX may not start"
+    fi
+    rm -f "${mbr}" "${mbr}.new"
+    einfo "GRUB installed at the start of ${disk}"
+}
+
+# _install_extlinux_mbr <disk> <archive> — syslinux of PorteuX up to 2.9
+#
+# The ISO has it only inside the installer of upstream, a self-extracting archive.
+_install_extlinux_mbr() {
+    local disk="$1" dir
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-extlinux.XXXXXX")
+    try "Unpacking syslinux" sh "$2" --quiet --accept --noexec --nox11 --target "${dir}"
+    try "Installing syslinux" "${dir}/extlinux.x64" --install "${MOUNTPOINT}/boot/efi/boot/syslinux"
+    try "Writing the first sector of ${disk}" dd if="${dir}/mbr.bin" of="${disk}" bs=440 count=1 conv=notrunc,fsync status=none
+    rm -rf "${dir}"
+    einfo "Syslinux installed on ${disk}"
 }
 
 # _is_porteux_grub_cfg — is every entry of this grub.cfg one of PorteuX?

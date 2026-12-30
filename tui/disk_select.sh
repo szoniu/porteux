@@ -332,7 +332,10 @@ Install on ${TARGET_DISK}?" \
 
     # Partition scheme — offer dual-boot if Windows OR Linux detected
     local scheme
-    if [[ "${WINDOWS_DETECTED:-0}" == "1" || "${LINUX_DETECTED:-0}" == "1" ]]; then
+    if ! is_efi; then
+        scheme="auto"
+        dialog_msgbox "BIOS Mode" "${BIOS_WHOLE_DISK}" || true
+    elif [[ "${WINDOWS_DETECTED:-0}" == "1" || "${LINUX_DETECTED:-0}" == "1" ]]; then
         local dualboot_desc="Dual-boot (reuse existing ESP)"
         [[ "${WINDOWS_DETECTED:-0}" == "1" ]] && dualboot_desc="Dual-boot with Windows (reuse existing ESP)"
         [[ "${LINUX_DETECTED:-0}" == "1" && "${WINDOWS_DETECTED:-0}" == "1" ]] && \

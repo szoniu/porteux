@@ -66,16 +66,15 @@ assert_eq "it cannot be found: stop here" "Could not resolve" "$(_preflight "" "
 assert_eq "in the config: that one" "ISO=https://example.org/mine.iso" "$(_preflight https://example.org/mine.iso "" no)"
 assert_eq "already on the disk: not needed" "ISO=" "$(_preflight "" "disks iso_extract" no)"
 rm -rf "${CHECKPOINT_DIR}"
-# _before <UEFI: true|false> <network: true|false> <ISO_URL> <checkpoints>
+# _before <UEFI: true|false> <network: true|false> <ISO_URL> <checkpoints>   (more on BIOS: test_bios.sh)
 _before() {
     rm -rf "${CHECKPOINT_DIR}"; mkdir -p "${CHECKPOINT_DIR}"; for c in $4; do touch "${CHECKPOINT_DIR}/${c}"; done
     _installer "is_root() { :; }; ensure_dns() { :; }; has_network() { $2; }; is_efi() { $1; }; check_dependencies() { :; }; pgrep() { :; }
-        DESKTOP_VARIANT=lxqt ISO_URL='$3'; preflight_checks; echo WENT-ON" | grep -o 'WENT-ON\|cannot be installed that way\|Network connectivity required' || true
+        DESKTOP_VARIANT=lxqt ISO_URL='$3'; preflight_checks; echo WENT-ON" | grep -o 'WENT-ON\|Network connectivity required' || true
     rm -rf "${CHECKPOINT_DIR}"
 }
-assert_eq "BIOS and 3.0: stop, it would not start" "cannot be installed that way" "$(_before false true https://example.org/porteux-3.0-current-lxqt-x86_64.iso "")"
-assert_eq "BIOS and 2.9: goes on" "WENT-ON" "$(_before false true https://example.org/porteux-2.9-current-lxqt-x86_64.iso "")"
-assert_eq "UEFI and 3.0: goes on" "WENT-ON" "$(_before true true https://example.org/porteux-3.0-current-lxqt-x86_64.iso "")"
+assert_eq "BIOS: goes on" "WENT-ON" "$(_before false true https://example.org/porteux-3.0-current-lxqt-x86_64.iso "")"
+assert_eq "UEFI: goes on" "WENT-ON" "$(_before true true https://example.org/porteux-3.0-current-lxqt-x86_64.iso "")"
 assert_eq "no network, nothing downloaded yet: stop" "Network connectivity required" "$(_before true false https://example.org/porteux-3.0-x.iso "disks")"
 assert_eq "…everything is on the disk already: goes on" "WENT-ON" "$(_before true false https://example.org/porteux-3.0-x.iso "disks iso_extract optional_modules")"
 
