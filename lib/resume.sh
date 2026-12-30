@@ -185,10 +185,12 @@ _copy_resume_data() {
         rm -f "${CONFIG_FILE}"
         ( umask 077; cp "${root}${CONFIG_ON_TARGET}" "${CONFIG_FILE}" ) || return 1
         # TARGET_DISK is near the top, so a file cut off further on still has it
-        if _is_plain_config "${CONFIG_FILE}"; then
+        # In a subshell: a value that config_load refuses (older versions let one type
+        # "Jan Kowalski" as the login) must lead to the wizard, not end every --resume
+        if _is_plain_config "${CONFIG_FILE}" && ( config_load "${CONFIG_FILE}" >/dev/null ); then
             RESUME_HAS_CONFIG=1
         else
-            ewarn "The config on the disk is damaged — working it out from the installed system"
+            ewarn "The config on the disk cannot be used — working it out from the installed system"
             rm -f "${CONFIG_FILE}"
         fi
     fi

@@ -154,6 +154,11 @@ if [[ ${EUID} -ne 0 ]]; then
     assert_eq "a file that cannot be read is not a success" 1 "$(rc=0; config_load "${T}/closed" >/dev/null 2>&1 || rc=$?; echo "${rc}")"
 fi
 
+if [[ -w /dev/full ]]; then
+    printf '%s\n' "KEYMAP='pl'" > "${TMPFILE}"
+    assert_eq "no room in /tmp is not a success" 1 "$(rc=0; { _config_plain_lines "${TMPFILE}" > /dev/full; } 2>/dev/null || rc=$?; echo "${rc}")"
+fi
+
 echo "=== Whatever config_save writes comes back ==="
 for value in "it's" 'a"b' 'back\slash' $'two\nlines\ttab' $'\e[2J' 'żółć $HOME `x`' "'" "\\'" ' '; do
     for loc in "${LC_ALL:-}" C; do

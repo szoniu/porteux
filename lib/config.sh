@@ -63,7 +63,8 @@ _config_plain_lines() {
         if [[ " ${CONFIG_VARS[*]} " != *" ${name} "* ]]; then
             ewarn "Unknown variable at line ${line_num}: ${name} (skipping)"
         elif [[ "${line}" =~ ${assignment} ]]; then
-            printf '%s=%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+            # set -e is off here, and /tmp can be full
+            printf '%s=%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || bad=1
         else
             eerror "Line ${line_num} of ${file}: the value of ${name} is not plain text. Write it in single quotes, without \$( ) and variables"
             bad=1

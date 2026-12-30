@@ -258,6 +258,15 @@ done
 _reset; _disk sda sda2:ext4:R1; _install sda2 "" 1; echo "LOCALE=\$(touch ${T}/ran)" >> "${DEV}/sda2${CONFIG_ON_TARGET}"
 assert_eq "a config with a command in it is no config" "1 /dev/sda2 no" "$(_resume) $([[ -e "${T}/ran" ]] && echo ran || echo no)"
 
+# Older versions let the user type these in. Refused by config_load after the scan, they
+# would have ended every --resume: the wizard has to ask again.
+for v in "USERNAME='jan kowalski'" "SWAP_SIZE_MIB='04096'"; do
+    _reset; _disk sda sda2:ext4:R1; _install sda2 "" 1; echo "${v}" >> "${DEV}/sda2${CONFIG_ON_TARGET}"
+    assert_eq "a value that cannot be used: ${v}" "1 /dev/sda2 no" "$(_resume) $([[ -e "${CONFIG_FILE}" ]] && echo yes || echo no)"
+done
+_reset; _disk sda sda2:ext4:R1; _install sda2 "" 1; echo "USERNAME='jan kowalski'" >> "${DEV}/sda2${CONFIG_ON_TARGET}"
+assert_contains "…and says which" "USERNAME has to be one plain word" "$(try_resume_from_disk 2>&1 || true)"
+
 echo "=== Two interrupted installations ==="
 # Choosing another disk in the wizard of --resume leaves the first one on purpose
 _two_found() { _reset; _disk sda sda2:ext4:R1; _install sda2 "" 1; _disk sdb sdb2:ext4:R2; _install sdb2 "" 1; }
