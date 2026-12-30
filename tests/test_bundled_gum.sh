@@ -66,13 +66,13 @@ NOGUM
     echo "${rc}"
 }
 # _left <case> — directories of gum still there after the run
-_left() { find "${T}/$1/tmp" -mindepth 1 -maxdepth 1 -name '*gum*' | wc -l; }
+_left() { find "${T}/$1/tmp" -mindepth 1 -maxdepth 1 -name '*gum*' | wc -l | tr -d ' '; }
 _said() { cat "${T}/$1/$2" 2>/dev/null || true; }
 
 # init_dialog runs twice when --resume ends in the wizard
 # shellcheck disable=SC2016  # expanded by the installer under test
 USE='init_dialog; init_dialog; gum --version > "${CASE}/version"; echo "${GUM_CMD}" > "${CASE}/cmd"
-command ls -ld "${GUM_CMD%/*}" | cut -c1-10 > "${CASE}/mode"; find "${TMPDIR}" -maxdepth 1 -name "*gum*" | wc -l > "${CASE}/dirs"'
+command ls -ld "${GUM_CMD%/*}" | cut -c1-10 > "${CASE}/mode"; find "${TMPDIR}" -maxdepth 1 -name "*gum*" | wc -l | tr -d ' ' > "${CASE}/dirs"'
 
 echo "=== A new private directory for every run ==="
 assert_eq "the installer runs gum and ends well" "0" "$(_installer first "${USE}")"
@@ -121,12 +121,12 @@ echo "=== Without gum ==="
 mkdir "${T}/data"; head -c 100000 "${SCRIPT_DIR}/data/gum.tar.gz" > "${T}/data/gum.tar.gz"
 # shellcheck disable=SC2016
 _installer damaged 'DATA_DIR="${T}/data"; rc=0; _try_gum_backend || rc=$?; echo "${rc} ${GUM_CMD:-none}" > "${CASE}/tried"
-find "${TMPDIR}" -maxdepth 1 -name "*gum*" | wc -l > "${CASE}/dirs"' > /dev/null
+find "${TMPDIR}" -maxdepth 1 -name "*gum*" | wc -l | tr -d ' ' > "${CASE}/dirs"' > /dev/null
 assert_eq "a damaged archive: another backend" "1 none" "$(_said damaged tried)"
 assert_eq "…and its directory is gone at once" "0" "$(_said damaged dirs)"
 # shellcheck disable=SC2016
 GUM_BACKEND=0 _installer off 'rc=0; _try_gum_backend || rc=$?; echo "${rc}" > "${CASE}/tried"
-find "${TMPDIR}" -maxdepth 1 -name "*gum*" | wc -l > "${CASE}/dirs"' > /dev/null
+find "${TMPDIR}" -maxdepth 1 -name "*gum*" | wc -l | tr -d ' ' > "${CASE}/dirs"' > /dev/null
 assert_eq "GUM_BACKEND=0: nothing is unpacked" "1 0" "$(_said off tried) $(_said off dirs)"
 
 echo "=== Only what this process has unpacked is removed ==="
