@@ -52,7 +52,8 @@ API="${PORTEUX_RELEASE_API:-https://api.github.com/repos/porteux/porteux/release
 
 # Locate the PorteuX directories on the boot partition. On a booted PorteuX
 # system they are NOT at /porteux — that path is empty or absent; the boot
-# partition is mounted under /mnt/<device>. An explicit override is a contract:
+# partition is mounted under /mnt/<device>, or only under /mnt/live/mnt/<device> when it was
+# started with "nohd". An explicit override is a contract:
 # if it is set but wrong, fail loudly instead of silently probing elsewhere.
 _find_dir() {   # $1 = leaf (base|modules|optional), $2 = override value, $3 = override name
     local leaf="$1" override="$2" c
@@ -62,7 +63,7 @@ _find_dir() {   # $1 = leaf (base|modules|optional), $2 = override value, $3 = o
         [[ -d "${override}" ]] || return 1
         echo "${override}"; return 0
     fi
-    for c in "/porteux/${leaf}" /mnt/*/porteux/"${leaf}"; do
+    for c in "/porteux/${leaf}" /mnt/*/porteux/"${leaf}" /mnt/live/mnt/*/porteux/"${leaf}"; do
         [[ -d "${c}" ]] || continue
         compgen -G "${c}/*.xzm" >/dev/null 2>&1 || continue
         echo "${c}"; return 0
@@ -78,7 +79,7 @@ _find_base_dir() {
     if d="$(_find_dir base "${BASE_DIR:-}" BASE_DIR)"; then echo "${d}"; return 0; fi
     # An explicit override is a contract: never quietly fall back to a probe.
     [[ -z "${BASE_DIR:-}" ]] || return 1
-    for d in /porteux/modules /mnt/*/porteux/modules; do
+    for d in /porteux/modules /mnt/*/porteux/modules /mnt/live/mnt/*/porteux/modules; do
         compgen -G "${d}/003-*.xzm" >/dev/null 2>&1 || continue
         echo "${d}"; return 0
     done
@@ -192,7 +193,7 @@ fix_persistence() {
     else
         # 3.0 and later: GRUB, and a porteux.cfg next to the kernel in boot/porteux
         local where name
-        for where in "" /mnt/* /boot/efi /mnt/*/boot/efi; do
+        for where in "" /mnt/* /mnt/live/mnt/* /boot/efi /mnt/*/boot/efi; do
             for name in syslinux/porteux.cfg grub/grub.cfg porteux/porteux.cfg; do search+=("${where}/boot/${name}"); done
         done
     fi

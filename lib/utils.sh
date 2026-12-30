@@ -363,12 +363,13 @@ checkpoint_set() {
 checkpoint_settle() {
     [[ "${DRY_RUN:-0}" != "1" ]] || return 0
     sync -f "${CHECKPOINT_DIR}" 2>/dev/null || sync
-    # Only a mounted target: fsfreeze takes any directory and freezes what it lies on.
+    # Only the target with the checkpoints on it, not what an earlier run has left there:
+    # fsfreeze takes any directory and freezes what it lies on.
     # Ctrl+C must not come in between, everything would hang.
     # By the filesystem that is there: in the manual scheme the config can be wrong.
     local fstype
     fstype=$(findmnt -nro FSTYPE "${MOUNTPOINT}" 2>/dev/null | tail -1) || fstype=""
-    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null && [[ "${fstype:-${FILESYSTEM:-}}" == "xfs" ]]; then
+    if [[ "${CHECKPOINT_DIR}" == "${MOUNTPOINT%/}"/* ]] && mountpoint -q "${MOUNTPOINT}" 2>/dev/null && [[ "${fstype:-${FILESYSTEM:-}}" == "xfs" ]]; then
         ( trap '' INT TERM HUP; if fsfreeze -f "${MOUNTPOINT}" 2>/dev/null; then fsfreeze -u "${MOUNTPOINT}"; fi ) || \
             die "Cannot thaw ${MOUNTPOINT}: fsfreeze -u ${MOUNTPOINT}"
     fi
@@ -417,6 +418,9 @@ checkpoint_validate() {
             [[ -n "${ISO_URL:-}" && -f "${MOUNTPOINT}/tmp/$(basename "${ISO_URL}")" ]] ;;
         kernel)
             ls "${MOUNTPOINT}/boot/syslinux/vmlinuz" &>/dev/null 2>&1 ;;
+        system_config)
+            # Chosen only now, in the wizard of --resume: that phase makes it
+            [[ "${SWAP_TYPE:-none}" != "file" || "${PERSISTENCE_MODE:-changes}" != "changes" || -f "${MOUNTPOINT}/swapfile" ]] ;;
         *)
             return 0 ;;  # trust checkpoint for the rest
     esac
@@ -661,6 +665,10 @@ _infer_swap_type() {
     if [[ -f "${mp}/var/swapfile" ]] || [[ -f "${mp}/swapfile" ]]; then
         SWAP_TYPE="file"
         export SWAP_TYPE
+        # Its size as well, or the summary would ask for it. Not of one cut off at the start.
+        local bytes
+        bytes=$(stat -c %s "${mp}/swapfile" 2>/dev/null) || bytes=0
+        if [[ ${bytes} -ge 1048576 ]]; then SWAP_SIZE_MIB=$(( bytes / 1048576 )); export SWAP_SIZE_MIB; fi
         return 0
     fi
 

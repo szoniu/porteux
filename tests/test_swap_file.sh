@@ -18,8 +18,10 @@ _configure() {
     rm -rf "${T:?}/mnt"; mkdir -p "${T}/mnt"; : > "${T}/calls"
     ( export MOUNTPOINT="${T}/mnt"; ROOT_PARTITION=/dev/x2 SWAP_TYPE=file SWAP_SIZE_MIB=3 PERSISTENCE_MODE=changes FS=ext4; for v in "$@"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done
       for f in hostname timezone locale keymap term_fallback polkit_wheel_admin sudoers_wheel; do eval "system_set_${f}() { :; }"; done
-      get_uuid() { echo root-uuid; }; findmnt() { echo "${FS}"; }; try() { shift; "$@"; }
-      mkswap() { echo "mkswap $(stat -c '%s %a' "$1")" >> "${T}/calls"; }; btrfs() { echo "btrfs $*" >> "${T}/calls"; : > "${*: -1}"; }
+      get_uuid() { case "$1" in /dev/x2) echo root-uuid ;; /dev/x1) echo ESP-UUID ;; esac; }; ESP_PARTITION=/dev/x1; findmnt() { echo "${FS}"; }; try() { shift; "$@"; }
+      mkswap() { echo "mkswap $(stat -c '%s %a' "$1")" >> "${T}/calls"; [[ -n "${BROKEN:-}" ]] || printf 'SWAPSPACE2' | dd of="$1" bs=1 seek=4086 conv=notrunc 2>/dev/null; }
+      btrfs() { echo "btrfs $*" >> "${T}/calls"; head -c 4086 /dev/zero > "${*: -1}"; printf 'SWAPSPACE2' >> "${*: -1}"; }
+      df() { printf '%s\n' "Filesystem 1M-blocks Used Available Use% Mounted" "/dev/x2 9999 1 ${FREE:-9000} 1% /"; }
       system_configure; if [[ -n "${AGAIN:-}" ]]; then system_configure; fi ) >/dev/null 2>&1
     sed "s|${T}/mnt|T|" "${T}/calls" | paste -sd'|'
 }
@@ -28,10 +30,32 @@ echo "=== The file ==="
 assert_eq "of the size that was asked for, only for root" "mkswap $(( 3 * 1024 * 1024 )) 600" "$(_configure)"
 C=$(dirname "$(dirname "$(dirname "$(dirname "$(find "${T}/mnt" -name porteux-swapfile)")")")")
 assert_eq "turned on from rc.local" "1 yes" "$(grep -c '^\[ -x /usr/local/sbin/porteux-swapfile \]' "${C}/etc/rc.d/rc.local") $([[ -x "${C}/etc/rc.d/rc.local" ]] && echo yes)"
-assert_eq "…once, also when the phase runs a second time" "1" "$(AGAIN=1 _configure >/dev/null; grep -c '^\[ -x' "${C}/etc/rc.d/rc.local")"
+assert_eq "…once, also when the phase runs a second time" "1" "$(AGAIN=1 _configure >/dev/null; grep -c '^\[ -x.*porteux-swapfile' "${C}/etc/rc.d/rc.local")"
 assert_eq "btrfs has a way of its own" "btrfs filesystem mkswapfile --size 3m T/swapfile" "$(_configure FS=btrfs)"
 assert_eq "not chosen: nothing" " no" "$(_configure SWAP_TYPE=none) $([[ -e "${T}/mnt/swapfile" ]] && echo yes || echo no)"
 assert_eq "without persistence nothing would turn it on, so there is none" " no" "$(_configure PERSISTENCE_MODE=none) $([[ -e "${T}/mnt/swapfile" ]] && echo yes || echo no)"
+
+assert_eq "no room for it: no file, and that is said at the end" " no 1" "$(: > "${SKIPPED_LOG}"; _configure FREE=514) $([[ -e "${T}/mnt/swapfile" ]] && echo yes || echo no) $(grep -c 'do not fit, only 514 MiB' "${SKIPPED_LOG}")"
+assert_eq "…just enough" "mkswap $(( 3 * 1024 * 1024 )) 600" "$(_configure FREE=515)"
+assert_eq "it could not be formatted, and the user went on: not turned on at every start" "no 1" "$(: > "${SKIPPED_LOG}"; _configure BROKEN=1 >/dev/null; [[ -e "${T}/mnt/swapfile" ]] && echo yes || echo no) $(grep -c 'could not be made' "${SKIPPED_LOG}")"
+echo "=== What is accepted ==="
+_valid() { ( source "${LIB_DIR}/config.sh"; for v in "$@"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done; out=$(validate_config 2>/dev/null || true); grep -o 'SWAP_SIZE_MIB=.*must be a number\|requires SWAP_SIZE_MIB\|does not work on FILESYSTEM=fat32' <<< "${out}" || echo fine ); }
+assert_eq "a number of MiB" fine "$(_valid SWAP_TYPE=file SWAP_SIZE_MIB=4096)"
+assert_eq "4G would be 4 Gi blocks of 1 MiB" "SWAP_SIZE_MIB='4G' — must be a number" "$(_valid SWAP_TYPE=file SWAP_SIZE_MIB=4G)"
+assert_eq "none at all" "requires SWAP_SIZE_MIB" "$(_valid SWAP_TYPE=file SWAP_SIZE_MIB=)"
+assert_eq "zero, written longer" "requires SWAP_SIZE_MIB" "$(_valid SWAP_TYPE=file SWAP_SIZE_MIB=000)"
+assert_eq "Linux does not swap to a file on FAT" "does not work on FILESYSTEM=fat32" "$(_valid SWAP_TYPE=file SWAP_SIZE_MIB=512 FILESYSTEM=fat32)"
+# _screen <answers...> — "file" chosen, then the sizes typed in
+_screen() { ( source "${SCRIPT_DIR}/tui/swap_config.sh"; printf '%s\n' "$@" > "${T}/answers"; : > "${T}/said"; dialog_radiolist() { echo "$*" > "${T}/offered"; echo file; }; dialog_msgbox() { echo "$1" >> "${T}/said"; }
+              dialog_inputbox() { head -1 "${T}/answers"; sed -i 1d "${T}/answers"; }; screen_swap_config >/dev/null 2>&1; echo "${SWAP_SIZE_MIB} $(grep -c . "${T}/said")" ); }
+assert_eq "the screen asks until it is a number" "2048 2" "$(_screen 2G 0 2048)"
+FILESYSTEM=fat32 _screen 1 >/dev/null
+assert_eq "…and does not offer a file on FAT" "0" "$(grep -c 'Swap file' "${T}/offered" || true)"
+echo "=== --resume ==="
+_after() { ( mkdir -p "${T}/mnt"; export MOUNTPOINT="${T}/mnt"; SWAP_TYPE="$1"; rm -f "${T}/mnt/swapfile"; [[ -z "${2:-}" ]] || : > "${T}/mnt/swapfile"; if checkpoint_validate system_config; then echo done; else echo again; fi ); }
+assert_eq "chosen only in this run: the phase that makes it runs again" "again done done" "$(_after file) $(_after file there) $(_after none)"
+assert_eq "its size is read from the disk" "file 3" "$(mkdir -p "${T}/i"; head -c 3145728 /dev/zero > "${T}/i/swapfile"; unset SWAP_TYPE SWAP_SIZE_MIB; _infer_swap_type "${T}/i"; echo "${SWAP_TYPE} ${SWAP_SIZE_MIB:-}")"
+assert_eq "…not of one that was only begun" "file " "$(: > "${T}/i/swapfile"; unset SWAP_TYPE SWAP_SIZE_MIB; _infer_swap_type "${T}/i"; echo "${SWAP_TYPE} ${SWAP_SIZE_MIB:-}")"
 
 echo "=== At the start of the computer ==="
 _configure >/dev/null; mkdir -p "${T}/mnt/bin" "${T}/disk"; : > "${T}/disk/swapfile"
@@ -39,6 +63,13 @@ printf '#!/bin/sh\n[ "$*" = "-U root-uuid" ] && echo /dev/sdq7\n' > "${T}/mnt/bi
 printf '%s\n' "/dev/sda1 /mnt/sda1 ext4 rw 0 0" "/dev/sdq7 ${T}/disk ext4 rw 0 0" > "${T}/mounts"
 sed "s|/sbin/|${T}/mnt/bin/|g; s|/proc/mounts|${T}/mounts|" "${C}/usr/local/sbin/porteux-swapfile" > "${T}/script"
 assert_eq "found by the UUID of its partition, whatever the disk is called today" "swapon ${T}/disk/swapfile" "$(sh "${T}/script")"
+
+# Started with "nohd" nothing is under /mnt, and porteux-update-modules looks there
+printf '#!/bin/sh\ncase "$*" in "-U root-uuid") echo /dev/sdq7 ;; "-U ESP-UUID") echo /dev/sdq1 ;; *) exit 2 ;; esac\n' > "${T}/mnt/bin/blkid"; printf '#!/bin/sh\necho "mount $*"\n' > "${T}/mnt/bin/mount"; chmod +x "${T}"/mnt/bin/*
+_own() { printf '%s\n' "$@" > "${T}/mounts"; sed "s|/sbin/|${T}/mnt/bin/|g; s|/proc/mounts|${T}/mounts|; s|dir=/mnt/|dir=${T}/own/|" "${C}/usr/local/sbin/porteux-own-disks" > "${T}/script"; grep '=/mnt/' "${T}/script" && return 1; sh "${T}/script" | sed "s|${T}/own|/mnt|" | paste -sd'|'; }
+assert_eq "its own partitions go where they always are" "mount /dev/sdq7 /mnt/sdq7|mount /dev/sdq1 /mnt/sdq1" "$(_own "/dev/sdq7 /mnt/live/mnt/sdq7 ext4 rw 0 0")"
+assert_eq "…when they are not there already" "" "$(_own "/dev/sdq7 ${T}/own/sdq7 ext4 rw 0 0" "/dev/sdq1 ${T}/own/sdq1 vfat rw 0 0")"
+assert_eq "…before the swap file, which looks for its own" "porteux-own-disks porteux-swapfile" "$(grep -o 'porteux-own-disks$\|porteux-swapfile$' "${C}/etc/rc.d/rc.local" | paste -sd' ' -)"
 
 echo ""
 echo "=== Results ==="

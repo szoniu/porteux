@@ -41,6 +41,8 @@ _mount_installed_root() {
         release_untouched "${mp}" || true
         return 1
     fi
+    # A dry run writes nothing, not even the journal of our own installation
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then return 0; fi
     release_untouched "${mp}" || return 1
     mount -o "ro${subvol}" "${part}" "${mp}" 2>/dev/null
 }
@@ -62,14 +64,15 @@ _is_half_written() {
     return 1
 }
 
-# _replay_journal <partition> <fstype> — Ask whose it is, and if it is ours, let the kernel
+# _replay_journal <partition> <fstype> [its name for the user] — Ask whose it is, and if it is ours, let the kernel
 # put it in order. That writes to it, so never without a "yes".
 _replay_journal() {
     [[ "${NON_INTERACTIVE:-0}" != "1" && "${DRY_RUN:-0}" != "1" ]] || return 1
     dialog_yesno "Not Shut Down Properly" \
-        "$1 ($2) was not shut down properly, and as it is it cannot be read.\n\nIs the interrupted installation on it? Then its journal has to be\nreplayed, and that writes to the partition.\n\nNo = another system is on it, perhaps a hibernated one. It is left alone." "defaultno" || return 1
+        "${3:-$1} ($2) was not shut down properly, and as it is it cannot be read.\n\nIs the interrupted installation on it? Then its journal has to be\nreplayed, and that writes to the partition.\n\nNo = another system is on it, perhaps a hibernated one. It is left alone." "defaultno" || return 1
     local mp rc=0
     mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 1
+    RESUME_CHANGED="Only the journal of ${3:-$1} was replayed, as you have allowed."
     mount -o ro "$1" "${mp}" 2>/dev/null || rc=1
     if [[ ${rc} -eq 0 ]]; then umount "${mp}" 2>/dev/null || umount -l "${mp}" 2>/dev/null || true; fi
     rmdir "${mp}" 2>/dev/null || true
@@ -214,7 +217,7 @@ _scan_filesystems() {
         rc=0
         _NEEDS_JOURNAL=""
         with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
-        if [[ ${rc} -eq 32 && "${_NEEDS_JOURNAL}" == "${part}" ]] && _replay_journal "${part}" "${fstype}"; then
+        if [[ ${rc} -eq 32 && "${_NEEDS_JOURNAL}" == "${part}" ]] && _replay_journal "${part}" "${fstype}" "${1:-${part}}"; then
             rc=0
             with_installed_root "${part}" "${fstype}" _is_resumable "$(get_uuid "${part}" || true)" || rc=$?
         fi
@@ -277,6 +280,7 @@ try_resume_from_disk() {
     RESUME_FSTAB=""
     RESUME_PROBLEM=""
     RESUME_UNREADABLE=""
+    RESUME_CHANGED="Nothing was changed."
 
     # Without them the scan sees no disks at all, and "nothing found" would be a lie
     local tool
@@ -286,6 +290,12 @@ try_resume_from_disk() {
             return 3
         fi
     done
+
+    # It can be there and fail: no list is not "nothing on the disks"
+    if ! lsblk -lnpo PATH,TYPE >/dev/null 2>&1; then
+        RESUME_PROBLEM="The disks could not be listed (lsblk), so it is not known what is on them."
+        return 3
+    fi
 
     einfo "Scanning partitions for previous installation data..."
 
@@ -507,6 +517,22 @@ resume_recall() {
     done
 }
 
+# _disk_is_ours — Nothing on the disk being resumed but the root, its ESP and swap?
+#
+# That is what the auto scheme makes. Asked by the partitions, not by the systems found:
+# an encrypted one next to it has no name, and its swap is still its own.
+_disk_is_ours() {
+    [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] || return 1
+    local part type fstype list
+    list=$(lsblk -lnpo PATH,TYPE,FSTYPE "$(resume_disk)" 2>/dev/null) && [[ -n "${list}" ]] || return 1
+    while read -r part type fstype; do
+        if [[ "${type}" != "part" || "${fstype}" == "swap" ]]; then continue; fi
+        if is_on_partition "${RESUME_FOUND_PARTITION:-}" "${part}" || same_device "${ESP_PARTITION:-}" "${part}"; then continue; fi
+        return 1
+    done <<< "${list}"
+    return 0
+}
+
 # _swap_next_to_root — The swap partition on the disk being resumed
 # Returns 1 when there is none, or more than one and nobody can tell which.
 _swap_next_to_root() {
@@ -523,15 +549,21 @@ resume_keep_layout() {
     # partitioned any more, and without a name the system was left without swap. Next
     # to another system it can be theirs, so there it takes a "yes".
     if [[ "${SWAP_TYPE:-}" == "partition" && -z "${SWAP_PARTITION:-}" ]]; then
-        local swap
-        if swap=$(_swap_next_to_root) && { [[ "${PARTITION_SCHEME:-auto}" == "auto" ]] || \
+        local swap="" reply=0
+        if ! swap=$(_swap_next_to_root); then
+            dialog_msgbox "No Swap Partition" \
+                "No partition will be created now, and $(resume_disk) has none for swap,\nor more than one. The installation goes on without it;\nto have swap, go back and choose a file." || true
+            reply=1
+        elif ! _disk_is_ours; then
             dialog_yesno "Swap Partition" \
-                "${swap} is the only swap partition on $(resume_disk).\nAnother system on this disk may be using it.\n\nUse it for this one as well?" "defaultno"; }; then
+                "${swap} is the only swap partition on $(resume_disk).\nAnother system on this disk may be using it.\n\nUse it for this one as well?" "defaultno" || reply=$?
+            # Esc is not an reply
+            if [[ ${reply} -gt 1 ]]; then return 1; fi
+        fi
+        if [[ ${reply} -eq 0 ]]; then
             SWAP_PARTITION="${swap}"
         else
             SWAP_PARTITION="" SWAP_TYPE="none" SWAP_SIZE_MIB=""
-            dialog_msgbox "No Swap Partition" \
-                "No partition will be created now, and there is none on\n$(resume_disk) to use for swap. The installation goes on without it;\nto have swap, go back and choose a file." || true
         fi
         export SWAP_PARTITION SWAP_TYPE SWAP_SIZE_MIB
     fi

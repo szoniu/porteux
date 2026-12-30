@@ -186,7 +186,8 @@ _screen() {
         dialog_inputbox() { echo "type:$1" >> "${T}/said"; _next; }
         dialog_msgbox() { echo "box:$1" >> "${T}/said"; }
         dialog_yesno() { echo "ask:$1" >> "${T}/said"; }
-        lsblk() { if [[ "$1" == -nsrpo ]]; then echo "$(_partition_to_disk "${*: -1}") disk"; elif [[ "$*" == "-lnpo PATH,FSTYPE "* ]]; then printf '%s swap\n' ${SWAPS:-}; fi; }
+        lsblk() { if [[ "$1" == -nsrpo ]]; then echo "$(_partition_to_disk "${*: -1}") disk"; elif [[ "$*" == "-lnpo PATH,FSTYPE "* ]]; then printf '%s swap\n' ${SWAPS:-}
+                  elif [[ "$*" == "-lnpo PATH,TYPE,FSTYPE "* ]]; then printf '%s\n' "/dev/dysk disk" "/dev/dysk1 part vfat" "/dev/dysk5 part ext4" ${FOREIGN:+"/dev/dysk4 part ${FOREIGN}"} ${SWAPS:+"${SWAPS} part swap"}; fi; }
         _get_partition_info_for_dialog() { part_items=(/dev/dysk2 "x"); declare -gA DANGEROUS_PARTITIONS=(); }
         AVAILABLE_DISKS=("dysk|60G|test|sata" "stary|60G|test|sata") LINUX_DETECTED=1 WINDOWS_DETECTED=0 LIVE_MEDIUM_DISK=""
         RESUME_FSTAB="${FSTAB:-}"; declare -gA DETECTED_OSES=(); if [[ -n "${OS_ON:-}" ]]; then DETECTED_OSES["${OS_ON}"]=Windows; fi
@@ -214,6 +215,7 @@ assert_contains "a system on another disk says nothing about how this one was di
 _read_swap() { SHOW_SWAP=1 READ_ESP=/dev/dysk1 _screen /dev/dysk; }
 assert_eq "swap known from fstab: a preset does not change it" "partition:/dev/dysk3" "$(READ_TYPE=partition READ_SWAP=/dev/dysk3 PRESET_TYPE=file _read_swap)"
 assert_eq "swap not known, a swap partition on a disk that was only ours: it was asked for" "partition:/dev/dysk3" "$(SWAPS=/dev/dysk3 _read_swap)"
+assert_eq "…next to an encrypted partition it can be of the system in there" "unknown:" "$(FOREIGN=crypto_LUKS SWAPS=/dev/dysk3 _read_swap)"
 assert_eq "…next to another system nobody knows whose it is" "unknown:" "$(SWAPS=/dev/dysk3 OS_ON=/dev/dysk4 _read_swap)"
 assert_eq "no swap partition: still not known, the screen asks" "unknown:" "$(_read_swap)"
 assert_eq "the only ESP of the disk is taken when nothing says which" \

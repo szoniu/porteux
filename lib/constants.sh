@@ -72,6 +72,7 @@ readonly PORTEUX_BOOT_DIR="boot"
 # Partition sizes (MiB)
 readonly ESP_SIZE_MIB=512
 readonly SWAP_DEFAULT_SIZE_MIB=4096
+readonly SWAP_FILE_RESERVE_MIB=512   # left free next to a swap file
 readonly PORTEUX_MIN_SIZE_MIB=4096  # 4 GiB minimum for PorteuX
 
 # GPT partition type GUIDs (for sfdisk)

@@ -215,6 +215,33 @@ assert_eq "the ISO is gone (damaged, removed): download it" "" "$(_kept "" "pref
 assert_eq "…but not when it was removed because it is extracted" "iso_download iso_extract iso_verify users" \
     "$(_kept "porteux/base/001.xzm" "preflight iso_download iso_verify iso_extract users")"
 
+echo "=== The disks of other systems ==="
+# The first stage of PorteuX mounts every partition for writing, at every start
+# _alone <what lsblk lists> [VAR=value...] — arguments of the entries Graphics Mode | Always Fresh
+_alone() {
+    ( rm -rf "${T}/alone"; mkdir -p "${T}/alone/boot/porteux" "${T}/alone/boot/grub"; [[ -n "${OLD:-}" ]] || touch "${T}/alone/boot/porteux/initrd.zst"; _grub_cfg > "${T}/alone/boot/grub/grub.cfg"
+      MOUNTPOINT="${T}/alone" ROOT_PARTITION=/dev/zz2 DRY_RUN=0 PERSISTENCE_MODE=changes BOOT_MODE=normal; unset USERNAME; LIST="$1"; declare -A DETECTED_OSES=(); UNREADABLE_PARTITIONS=""
+      detect_installed_oses() { [[ -z "${OS_ON:-}" ]] || DETECTED_OSES["${OS_ON}"]=Windows; UNREADABLE_PARTITIONS="${UNREADABLE:-}"; }
+      lsblk() { [[ "${LIST}" != broken ]] || return 1; printf '%b' "${LIST}"; }; get_uuid() { echo ROOT-1; }; same_device() { [[ "$1" == "$2" ]]; }
+      _apply_boot_config "${T}/alone"; [[ -z "${AGAIN:-}" ]] || _apply_boot_config "${T}/alone" ) >/dev/null 2>&1
+    echo "$(_args "${T}/alone/boot/grub/grub.cfg" "Graphics Mode")|$(_args "${T}/alone/boot/grub/grub.cfg" "Always Fresh")"
+}
+N="nohd from=UUID:ROOT-1" U="changes=/porteux kvm.enable_virt_at_load=0|baseonly norootcopy" L='/dev/zz1 vfat\n/dev/zz2 ext4\n'
+W="${N} changes=/porteux kvm.enable_virt_at_load=0|${N} baseonly norootcopy"
+assert_eq "PorteuX alone: as it always was" "${U}" "$(_alone "${L}")"
+assert_eq "its own partition is not another system" "${U}" "$(OS_ON=/dev/zz2 _alone "${L}")"
+assert_eq "Windows next to it: no disk is mounted but its own, in every entry" "${W}" "$(OS_ON=/dev/zz5 _alone "${L}")"
+assert_eq "…once, also when the phase runs again" "${W}" "$(AGAIN=1 OS_ON=/dev/zz5 _alone "${L}")"
+assert_eq "something that cannot be read: the same" "${W}" "$(UNREADABLE=" /dev/zz6" _alone "${L}")"
+assert_eq "an encrypted partition: the same, its /boot lies open next to it" "${W}" "$(_alone "${L}/dev/zz7 crypto_LUKS\n")"
+assert_eq "a disk with files and no system: as it always was" "${U}" "$(_alone "${L}/dev/yy1 ext4\n")"
+assert_eq "nobody can say what is there: better not" "${W}" "$(_alone broken)"
+assert_eq "older releases: not known whether they can do it" "${U}" "$(OLD=1 OS_ON=/dev/zz5 _alone "${L}")"
+_welcome() { ( source "${SCRIPT_DIR}/tui/welcome.sh"; printf '%s\n' "$@" > "${T}/live"; PROC_MOUNTS="${T}/live" _disks_mounted_for_writing ); }
+assert_eq "the live system has mounted them: named on the first screen" "/dev/sda3 /dev/sdb1" \
+    "$(_welcome "/dev/sdb1 /mnt/sdb1 ntfs3 rw,noatime 0 0" "/dev/sda3 /mnt/sda3 ext4 rw,noatime 0 0" "/dev/sda1 /mnt/sda1 vfat rw 0 0" "/dev/sr0 /mnt/sr0 iso9660 ro 0 0" "/dev/loop0 /mnt/live/x ext4 rw 0 0" "/dev/sdc1 /mnt/sdc1 ext4 ro 0 0")"
+assert_eq "…started with nohd there are none" "" "$(_welcome "/dev/sr0 /mnt/sr0 iso9660 ro 0 0")"
+
 echo ""
 echo "=== Results ==="
 echo "Passed: ${PASS}"

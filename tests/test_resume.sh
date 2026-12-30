@@ -62,7 +62,8 @@ lsblk() {
     case "$*" in
         "-lnpo PATH,FSTYPE")   _table | awk '{ print $1, ($3 == "-" ? "" : $3) }' ;;
         "-lnpo PATH,FSTYPE "*) _table | awk -v d="${dev}" '$1 == d || $5 == d { print $1, $3 }' ;;
-        "-lnpo PATH,TYPE")     _table | awk '{ print $1, $2 }' ;;
+        "-lnpo PATH,TYPE")     [[ -z "${NO_LIST:-}" ]] || return 1; _table | awk '{ print $1, $2 }' ;;
+        "-lnpo PATH,TYPE,FSTYPE "*) _table | awk -v d="${dev}" '$1 == d || $5 == d { print $1, $2, ($3 == "-" ? "" : $3) }' ;;
         "-nrpo TYPE "*)        _table | awk -v d="${dev}" '$1 == d || $5 == d { print $2 }' ;;
         "-nsrpo NAME,TYPE "*)
             while [[ -n "${dev}" && "${dev}" != "-" ]]; do
@@ -167,6 +168,15 @@ _half() {
 assert_eq "it cannot be read, and the user knows it is ours: replayed, then found" "ask:Not Shut Down Properly:defaultno => 0 /dev/sda1 replayed" "$(_half yes)"
 assert_eq "…or that it is another system: left alone, and named" "ask:Not Shut Down Properly:defaultno => 3 none untouched, named" "$(_half no)"
 assert_eq "…nobody there to ask: the same" " => 3 none untouched, named" "$(_half yes 1)"
+assert_eq "…asked about by the name the user knows, not by the one of the open container" "/dev/sda9 (xfs) was not shut down properly, and as it is it cannot be read." \
+    "$(DRY_RUN=0 NON_INTERACTIVE=0; dialog_yesno() { printf '%b\n' "$2" | head -1 >&2; return 1; }; _replay_journal /dev/mapper/x xfs /dev/sda9 2>&1 || true)"
+# A dry run writes nothing at all, and a mount with the journal writes
+_dry() { ( _reset; _disk sda sda1:ext4:R1; _install sda1 "" 1; : > "${T}/mounts"; DRY_RUN="$1"
+           eval "$(declare -f mount | sed '1s/mount/_mount/')"; mount() { echo "$*" | cut -d' ' -f1-3 >> "${T}/mounts"; _mount "$@"; }
+           rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?; echo "${rc} ${RESUME_FOUND_PARTITION:-none} $(grep '^-o ro /dev/sda1' "${T}/mounts" >/dev/null && echo replayed || echo untouched)" ); }
+assert_eq "our own interrupted installation is read with its journal" "0 /dev/sda1 replayed" "$(_dry 0)"
+assert_eq "…but not in a dry run" "0 /dev/sda1 untouched" "$(_dry 1)"
+assert_eq "the disks cannot be listed: that is not \"nothing found\"" "3 The disks could not be listed" "$(_reset; NO_LIST=1; rc=0; try_resume_from_disk >/dev/null 2>&1 || rc=$?; echo "${rc} ${RESUME_PROBLEM:0:29}")"
 _written() { rm -rf "${T}/w"; mkdir -p "${T}/w$1"; eval "${2:-}"; if _is_half_written "${T}/w"; then echo half; else echo whole; fi; chmod -R u+rwx "${T}/w"; }
 assert_eq "no such directory is an answer" "whole whole" "$(_written /etc) $(_written /tmp)"
 if [[ $(id -u) -ne 0 ]]; then
@@ -375,14 +385,17 @@ assert_eq "also when nothing was" " in /target${CHECKPOINT_DIR_SUFFIX}" "$(_migr
 _swap() {
     ( _reset; _disk sda "$@"; RESUME_FOUND_PARTITION=/dev/sda2 RESUME_FOUND_FSTYPE=ext3 SWAP_TYPE=partition SWAP_PARTITION="" SWAP_SIZE_MIB=4096; unset BTRFS_SUBVOLUMES
       PARTITION_SCHEME="${SCHEME:-auto}"; dialog_msgbox() { :; }; dialog_yesno() { [[ "${3:-}" == defaultno && "${SHARE:-}" == yes ]]; }
-      lsblk() { case "$*" in "-lnpo PATH,FSTYPE "*) awk '{ print $1, $3 }' "${TAB}" ;; -nsrpo*) echo "/dev/sda disk" ;; esac; }
+      lsblk() { case "$*" in "-lnpo PATH,FSTYPE "*) awk '{ print $1, $3 }' "${TAB}" ;; "-lnpo PATH,TYPE,FSTYPE "*) awk '{ print $1, $2, $3 }' "${TAB}" ;; -nsrpo*) echo "/dev/sda disk" ;; esac; }
       resume_keep_layout >/dev/null 2>&1; echo "${SWAP_TYPE}:${SWAP_PARTITION}${SWAP_SIZE_MIB:+ ${SWAP_SIZE_MIB}} ${FILESYSTEM}" )
 }
 assert_eq "swap partition: the one that is there; ext3 goes under the name ext4" "partition:/dev/sda3 4096 ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1)"
+assert_eq "another partition on the disk that is not ours: asked, whatever the scheme is called" "none: ext4" "$(_swap sda1:crypto_LUKS:L1 sda2:ext3:R1 sda3:swap:S1)"
 assert_eq "none there: no swap, and not a promise of one" "none: ext4" "$(_swap sda2:ext3:R1)"
 assert_eq "two: nobody can tell which" "none: ext4" "$(_swap sda2:ext3:R1 sda3:swap:S1 sda4:swap:S2)"
 assert_eq "next to another system it can be theirs: not without asking" "none: ext4" "$(SCHEME=dual-boot _swap sda2:ext3:R1 sda3:swap:S1)"
 assert_eq "…and used when the user says so" "partition:/dev/sda3 4096 ext4" "$(SCHEME=dual-boot SHARE=yes _swap sda2:ext3:R1 sda3:swap:S1)"
+assert_eq "Esc is no answer: back to the screen before, nothing decided" "1 partition: 4096" "$( _reset; _disk sda sda2:ext4:R1 sda3:swap:S1 sda4:ntfs:W1; RESUME_FOUND_PARTITION=/dev/sda2 RESUME_FOUND_FSTYPE=ext4 SWAP_TYPE=partition SWAP_PARTITION="" SWAP_SIZE_MIB=4096 PARTITION_SCHEME=auto
+    dialog_yesno() { return 128; }; rc=0; resume_keep_layout >/dev/null 2>&1 || rc=$?; echo "${rc} ${SWAP_TYPE}:${SWAP_PARTITION} ${SWAP_SIZE_MIB}" )"
 # _read_swap <file in the installed system or -> — what is worked out from it
 _read_swap() { ( unset SWAP_TYPE; d="${T}/read-swap"; rm -rf "${d}"; mkdir -p "${d}/var"; if [[ "$1" != - ]]; then touch "${d}$1"; fi; _infer_swap_type "${d}"; echo "${SWAP_TYPE:-unknown}" ); }
 assert_eq "nothing about swap in the system: not known, and not 'none'" "unknown file" "$(_read_swap -) $(_read_swap /var/swapfile)"

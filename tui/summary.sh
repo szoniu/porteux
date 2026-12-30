@@ -106,7 +106,7 @@ screen_summary() {
             return ${TUI_BACK}
         fi
     else
-        if ! dialog_yesno "Confirm" "Proceed with installation?"; then
+        if ! dialog_yesno "Confirm" "Proceed with installation?" "defaultno"; then
             return ${TUI_BACK}
         fi
     fi

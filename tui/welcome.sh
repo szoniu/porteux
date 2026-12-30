@@ -2,6 +2,15 @@
 # welcome.sh — Welcome screen with prerequisite checks
 source "${LIB_DIR}/protection.sh"
 
+# _disks_mounted_for_writing — Partitions of this computer the live system has mounted that way
+_disks_mounted_for_writing() {
+    local dev dir type options rest
+    while read -r dev dir type options rest; do
+        case "${type}" in ext2|ext3|ext4|xfs|btrfs|f2fs|ntfs|ntfs3|fuseblk) ;; *) continue ;; esac
+        if [[ "${dev}" == /dev/* && "${dev}" != /dev/loop* && "${dir}" == /mnt/* && ",${options}," == *,rw,* ]]; then echo "${dev}"; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}" | sort -u | paste -sd' ' -
+}
+
 screen_welcome() {
     # Architecture gate — checked FIRST, before anything touches the disk. This
     # installer is x86_64 only; on aarch64/ARM (Surface Laptop 7 / Snapdragon X,
@@ -50,6 +59,13 @@ Installation aborted. No changes were made to any disk."
     else
         msg+="Boot mode: BIOS (Legacy)\n"
         warnings+=("BIOS boot detected — only PorteuX 2.9 and older can be installed this way")
+    fi
+
+    # PorteuX has done that before anybody could ask it not to
+    local mounted
+    mounted=$(_disks_mounted_for_writing)
+    if [[ -n "${mounted}" ]]; then
+        warnings+=("This live system has mounted your disks for writing: ${mounted}. If a system on them is hibernated (Windows with Fast Startup is), start it with its hibernation discarded, or its files will be damaged. To keep them untouched, restart and add to the boot parameters: nohd (from a USB stick: nohd from=LABEL:PorteuX)")
     fi
 
     # Network check

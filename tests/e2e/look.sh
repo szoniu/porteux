@@ -142,7 +142,7 @@ look() {
         ok "an installation of ours, seconds old, is found" "disks preflight rootfs" "$(with_installed_root "${LOOP}" "${fs}" _names)"
         ok "…and can be resumed" yes "$(with_installed_root "${LOOP}" "${fs}" _is_resumable "" && echo yes || echo no)"
         local TRY rc bad="" asked=0
-        for TRY in 1 2 3 4 5 6; do
+        for TRY in 1 2 3 4 5 6; do _NEEDS_JOURNAL="";
             gone; crashed later "${fs}" _later; rc=0
             with_installed_root "${LOOP}" "${fs}" _is_resumable "" || rc=$?
             if [[ ${rc} -eq 32 && "${_NEEDS_JOURNAL}" == "${LOOP}" ]]; then asked=$(( asked + 1 )); elif [[ ${rc} -ne 0 ]]; then bad+=" ${TRY}:${rc}"; fi

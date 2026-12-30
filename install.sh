@@ -392,10 +392,10 @@ main() {
                 2)
                     # Not a reason to offer a new installation: --resume never gets
                     # to partitioning, whatever it finds
-                    die "No interrupted installation was found on any connected disk. Nothing was changed. To install, run ./install.sh"
+                    die "No interrupted installation was found on any connected disk. ${RESUME_CHANGED:-Nothing was changed.} To install, run ./install.sh"
                     ;;
                 3)
-                    die "${RESUME_PROBLEM} Nothing was changed. To install from scratch, run ./install.sh"
+                    die "${RESUME_PROBLEM} ${RESUME_CHANGED:-Nothing was changed.} To install from scratch, run ./install.sh"
                     ;;
             esac
             screen_progress

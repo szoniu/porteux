@@ -157,6 +157,8 @@ _used() { _go install "" "${R}" root yes PARTITION_SCHEME="$1"; }
 assert_eq "manual scheme, a finished system on the root partition: stop" "STOP" "$(HAS="disks finalize" _used manual)"
 assert_contains "…with a reason" "format the partition" "$(cat "${T}/err")"
 assert_eq "…an interrupted one: the same, --resume is for that" "STOP" "$(HAS="disks users" _used manual)"
+assert_eq "…it cannot be read: that is not \"empty\", and mounting it would write to it" "STOP" "$(UNMOUNTABLE=1 _used manual)"
+assert_contains "…with a reason" "cannot be looked into" "$(cat "${T}/err")"
 assert_eq "…a clean one: goes on" "FORMAT mount iso end" "$(HAS="" _used manual)"
 assert_eq "…any other installed system: the same" "STOP" "$(OS=etc/os-release _used manual)"
 assert_eq "…somebody's files: the same" "STOP" "$(OS=home/photos/1.jpg _used manual)"

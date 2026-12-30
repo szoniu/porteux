@@ -200,6 +200,46 @@ _apply_boot_config() {
     if [[ ${found} -eq 0 ]]; then ewarn "No boot config under $1/boot — persistence and boot mode not applied"; fi
 }
 
+# _other_systems_here — Is there another system on this computer, or something that cannot
+# be looked into?
+#
+# Looked for now, not taken from the config: that one can be from before the disk was
+# erased, and --install and --resume may have no list at all.
+_other_systems_here() {
+    (
+        local part fstype list
+        if declare -F detect_installed_oses >/dev/null; then detect_installed_oses >/dev/null 2>&1 || true; fi
+        for part in "${!DETECTED_OSES[@]}" ${UNREADABLE_PARTITIONS:-}; do
+            if ! same_device "${part}" "${ROOT_PARTITION:-}"; then exit 0; fi
+        done
+        # Encrypted, or a part of something bigger: whole systems are in there, with a
+        # /boot next to them that can be mounted. No list: better one line too many.
+        list=$(lsblk -lnpo PATH,FSTYPE 2>/dev/null) || exit 0
+        while read -r part fstype; do
+            case "${fstype}" in crypto_LUKS|LVM2_member|BitLocker|linux_raid_member) exit 0 ;; esac
+        done <<< "${list}"
+        exit 1
+    )
+}
+
+# _leave_disks_alone_params — Boot parameters that keep PorteuX away from other disks
+#
+# The first stage of PorteuX (finit) mounts every partition it finds for writing, at every
+# start. Under a hibernated system that destroys its files. "noauto" does not help, that
+# stage does not ask for it; "nohd" does, and then it has to be told where it is itself.
+# Measured with 3.0 (30.12.2026); what older releases do is not known.
+_leave_disks_alone_params() {
+    local uuid
+    [[ -f "${MOUNTPOINT}/boot/porteux/initrd.zst" && "${DRY_RUN:-0}" != "1" ]] || return 0
+    _other_systems_here || return 0
+    uuid=$(get_uuid "${ROOT_PARTITION:-}") || uuid=""
+    if [[ -z "${uuid}" ]]; then
+        ewarn "The root partition has no UUID: PorteuX will mount the disks of other systems for writing at every start"
+        return 0
+    fi
+    echo "nohd from=UUID:${uuid}"
+}
+
 # _rewrite_boot_config — Apply persistence, default boot mode, and UMPC panel
 # rotation to PorteuX's syslinux config (porteux.cfg) in one awk pass.
 #
@@ -257,12 +297,16 @@ _rewrite_boot_config() {
     local umpc_cmdline
     umpc_cmdline="$(_umpc_kernel_cmdline)"
 
+    local alone
+    alone=$(_leave_disks_alone_params)
+    if [[ -n "${alone}" ]]; then einfo "Other systems are here: PorteuX will not mount their disks (${alone})"; fi
+
     local tmp grub=0
     if [[ "${cfg##*/}" == "grub.cfg" ]]; then grub=1; fi
     tmp="$(mktemp "${cfg}.XXXXXX")"
     awk -v deflabel="${deflabel}" -v persist="${persist}" \
         -v changes_param="${changes_param}" -v umpc="${umpc_cmdline}" \
-        -v login_param="${login_param}" -v grub="${grub}" '
+        -v login_param="${login_param}" -v grub="${grub}" -v alone="${alone}" '
     BEGIN {
         curlabel=""; default_done=0
         # The entries of grub.cfg (3.0 and later) under the labels of porteux.cfg
@@ -306,6 +350,12 @@ _rewrite_boot_config() {
                 if (login_param != "") { rest=" " login_param rest }
                 if (persist=="changes") { rest=" " changes_param rest }
             }
+            # Every entry, also the stateless ones: all of them mount the disks
+            rest=rest " "
+            while (rest ~ /[[:space:]]nohd[[:space:]]/) { sub(/[[:space:]]nohd[[:space:]]/, " ", rest) }
+            gsub(/[[:space:]]from=[^[:space:]]*/, "", rest)
+            sub(/[[:space:]]+$/, "", rest)
+            if (alone != "") { rest=" " alone rest }
             line=head rest
         }
         # GRUB takes the default before the entries, syslinux right after the first line
