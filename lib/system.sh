@@ -673,7 +673,7 @@ Always available, no overlay required (this partition, mounted under /mnt/<dev>)
 "porteux-update-modules: command not found" means the session you booted has no
 persistence layer (no changes= on that boot label). Check with:
     cat /proc/cmdline
-Then either boot the label that carries changes=/porteux, or run the copy above
+Then either boot the label that carries changes=, or run the copy above
 by absolute path. `--fix-persistence` repairs boot labels that lost changes=.
 HELPEREOF
     else

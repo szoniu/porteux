@@ -45,7 +45,7 @@ lib/                    — Library modules (NEVER execute directly)
 ├── iso.sh              — porteux_resolve_asset_url (GitHub release asset lookup), iso_get_url/download/verify/extract (_iso_ensure_file: where the ISO is after --resume)
 ├── modules.sh          — modules_list_installed, modules_download_optional, modules_ensure_locale_support (auto-load 08-multilanguage for non-base locales), modules_verify, _download_optional_module, _download_nvidia_module
 ├── bootloader.sh       — bootloader_install (_bootloader_install_efi uses the loader from the ISO: GRUB since 3.0, syslinux before; _bootloader_install_bios puts the loader from the ISO into the MBR), _apply_boot_config → _rewrite_boot_config (awk rewriter for grub.cfg and porteux.cfg: default entry + persistence + UMPC, idempotent)
-├── persistence.sh      — persistence_setup (_setup_persistent_changes), persistence_get_boot_param, persistence_clean
+├── persistence.sh      — persistence_setup (_setup_persistent_changes; on FAT32 _make_changes_file: a filesystem in /porteux/changes.dat, mounted at changes/), persistence_get_boot_param, persistence_clean
 ├── system.sh           — system_configure (hostname/timezone/locale/keymap), system_create_users (first-boot script via rc.local), system_finalize
 ├── hooks.sh            — maybe_exec 'before_X' / 'after_X'
 ├── umpc.sh             — UMPC quirks (GPD Pocket/Win, Chuwi MiniBook X): panel
@@ -64,7 +64,7 @@ tui/                    — TUI screens
 ├── gpu_config.sh       — screen_gpu_config: nvidia module yes/no, AMD/Intel info
 ├── display_server.sh   — screen_display_server: auto/wayland/x11 (COSMIC is
 │                         Wayland-only; XFCE/MATE/Cinnamon/LXDE are X11-only)
-├── persistence_config.sh — screen_persistence_config: changes (persistent) / none (immutable)
+├── persistence_config.sh — screen_persistence_config: changes (persistent) / none (immutable), size of changes.dat on FAT32
 ├── boot_mode_config.sh — screen_boot_mode_config: normal/copy2ram/fresh/text
 ├── module_select.sh    — screen_module_select: 05-devel, 08-multilanguage, 0050-multilib-lite
 ├── network_config.sh   — screen_network_config: hostname
@@ -135,7 +135,7 @@ All config variables are defined in `CONFIG_VARS[]` in `lib/constants.sh`:
 | `ISO_URL` | URL | ISO download URL (auto-resolved or custom) |
 | `BOOT_MODE` | normal/fresh/copy2ram/text | Default boot mode |
 | `PERSISTENCE_MODE` | changes/none | Persistence mode (AUFS overlay) |
-| `PERSISTENCE_SIZE_MIB` | integer | Persistence size (if limited) |
+| `PERSISTENCE_SIZE_MIB` | 512-4095 | Size of `changes.dat`, FAT32 only (empty: a quarter of the partition) |
 | `NVIDIA_MODULE` | yes/no | Download NVIDIA driver .xzm module |
 | `ENABLE_DEVEL_MODULE` | yes/no | Download 05-devel module |
 | `ENABLE_MULTILANG_MODULE` | yes/no | Download 08-multilanguage module |
@@ -237,6 +237,7 @@ The installer resolves the official PorteuX ISO for the selected desktop variant
 /porteux/optional/          — Parked modules: NOT auto-loaded, need `activate`
                               or the `load=` cheatcode.
 /porteux/changes/           — Persistence overlay directory
+/porteux/changes.dat        — the same on FAT32: ext4 (xfs for PorteuX 2.x) in a file
 /porteux/porteux-update-modules — overlay-independent copy of the update helper
 /porteux/porteux.cfg        — upstream global cheatcode file (applies to ALL boot
                               profiles; must not be deleted or the system won't boot)
@@ -310,6 +311,7 @@ bash tests/test_first_boot.sh    # The account made at the first start, also whe
 bash tests/test_swap_file.sh     # "Swap file" ends with a swap file
 bash tests/e2e/accounts.sh       # The same account with the real useradd and chpasswd (Docker)
 bash tests/e2e/look.sh           # ONLY in a test machine, as root: checksums of real filesystems after a look
+bash tests/test_fat32.sh         # FAT32: changes in a file, mount options, --resume, partition type
 bash tests/test_progress.sh      # When the disk may be partitioned, and when never
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
@@ -563,7 +565,9 @@ tail -f /tmp/porteux-installer.log
   (`bios_problem`, asked in preflight and by the wizard).
 - **Non-base locales need a module**: base glibc only has `C`/`en_US`. Selecting any other locale (pl_PL, de_DE, en_GB...) auto-downloads `08-multilanguage` (glibc-i18n) into the auto-loading `/porteux/modules/` (see `modules_ensure_locale_support`).
 - **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition table before/after (`sfdisk --dump`, not `lsblk`), then format. Anything other than exactly one new partition aborts (`_disk_resolve_appended_root`); there is no fallback to "the last one".
-- **FAT32 filesystem option**: PorteuX can run from FAT32 (maximum USB portability), but this limits file sizes to 4 GB
+- **FAT32: the changes are in `/porteux/changes.dat`** (porteux#5), because `finit` refuses a folder there (`is_posix_filesystem`) and silently keeps everything in RAM. The file is mounted at `/porteux/changes` during the installation, so the later phases need not know. ext4 for 3.0, **xfs for 2.x**: aufs in the kernel of 2.9 refuses the top directory of an ext4 ("on a remote filesystem") and the start ends in a rescue shell.
+- **FAT32 keeps no owners:** `cp -a` of the ISO fails (uid 1000), chmod is ignored without an error. The target is mounted with `umask=077`, and never on top of the mount of a PorteuX medium (uid 1000, open to all): a second mount gets the options of the first. In the installed system PorteuX itself mounts it `umask=0`, so any local user can change `changes.dat`; nothing can be done about that from here, the wizard says so.
+- **FAT32 and `--resume`:** nothing says who has written a file there, so it asks, and refuses with `--non-interactive`. `changes.dat` is always made anew: a planted one could have links into the live system. `fsck.fat -a` runs before the mount, after a power cut the FAT really is damaged (measured).
 - **`changes=` must land on EVERY persistent boot label, not just DEFAULT**: the
   overlay holds the entire installed configuration (accounts, sudoers/polkit,
   autologin, `/usr/local/bin/porteux-update-modules`). Upstream ships `changes=`

@@ -69,12 +69,12 @@ Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi ob
 2. **Preset** — załaduj zapisaną konfigurację lub zacznij od nowa
 3. **Sprzęt** — automatyczna detekcja CPU, GPU, dysków, peryferiów
 4. **Dysk** — wybór dysku docelowego, schemat partycji (auto/dual-boot/manual)
-5. **System plików** — ext4, FAT32, btrfs (bez subwolumenów, bo initrd PorteuX ich nie szuka), XFS
+5. **System plików** — ext4 (zalecany), FAT32 ([kiedy warto](#fat32-kiedy-warto-a-kiedy-lepiej-ext4)), btrfs (bez subwolumenów, bo initrd PorteuX ich nie szuka), XFS
 6. **Swap** — brak, partycja, plik
 7. **Desktop** — 8 wariantów: KDE, Xfce, LXQt, Cinnamon, MATE, GNOME, LXDE, COSMIC
 8. **GPU** — konfiguracja sterowników, opcjonalny moduł NVIDIA
 9. **Serwer graficzny** — auto / Wayland / X11 (COSMIC tylko Wayland; XFCE/MATE/Cinnamon/LXDE tylko X11)
-10. **Persystencja** — persistent (zmiany zachowane) / immutable (zawsze świeży)
+10. **Persystencja** — persistent (zmiany zachowane) / immutable (zawsze świeży); na FAT32 także rozmiar pliku ze zmianami
 11. **Tryb boot** — normalny, Copy to RAM, Always Fresh, tekst
 12. **Moduły** — opcjonalne moduły: devel, multilanguage, multilib
 13. **Sieć** — hostname
@@ -126,11 +126,39 @@ PorteuX używa AUFS (Another Union File System) do nakładania warstw:
 | Tryb | Parametr boot | Opis |
 |---|---|---|
 | **Persistent** | `changes=/porteux` | Zmiany zapisywane na bieżąco na dysk (PorteuX tworzy podkatalog `changes/` w `/porteux`) — to wpisuje instalator |
+| **Persistent na FAT32** | `changes=/porteux/changes.dat` | To samo, tylko zmiany leżą w jednym pliku o stałym rozmiarze |
 | **Persistent (live)** | `changes=EXIT:/porteux` | Upstreamowy tryb dla USB: zmiany w RAM, zrzut na dysk dopiero przy czystym zamknięciu |
 | **Immutable** | `baseonly norootcopy` | Świeży system po każdym restarcie (etykiety `fresh` / `text-fresh`) |
 | **Copy to RAM** | `copy2ram` | Cała baza kopiowana do RAM. **To NIE jest tryb persystencji** — trzeba go łączyć z `changes=`, inaczej sesja wstaje bez Twojej warstwy |
 
 > **Warstwa `changes` to cała Twoja konfiguracja.** Konta i hasła (skrypt first-boot), hostname, locale, `sudoers`/polkit dla `wheel`, autologin i helper `porteux-update-modules` leżą w `/porteux/changes`. Etykieta bootowa **bez** `changes=` startuje system, w którym nic z tego nie istnieje — root wraca do fabrycznego `toor`, a helper „nie istnieje". Instalator wpisuje dlatego `changes=` do **każdej** etykiety poza `fresh`/`text-fresh`. Instalacja zrobiona wcześniejszą wersją instalatora ma go tylko na etykiecie domyślnej — naprawia to `porteux-update-modules --fix-persistence`.
+
+## FAT32: kiedy warto, a kiedy lepiej ext4
+
+**FAT32 bierz tylko wtedy, gdy pendrive z PorteuX ma być też zwykłym nośnikiem plików w Windows albo na Macu.** W każdym innym przypadku lepsze jest ext4.
+
+| | ext4 | FAT32 |
+|---|---|---|
+| Zmiany | katalog, rośnie razem z danymi aż do końca dysku | jeden plik `/porteux/changes.dat`, od 512 do 4095 MiB, rozmiar wybierasz przy instalacji |
+| Prawa do plików | są | **nie ma ich wcale**: każdy użytkownik tego systemu i każdy, kto weźmie pendrive do ręki, może przeczytać i zmienić wszystko, razem z hasłami w `changes.dat` |
+| Największy plik na partycji | bez praktycznego limitu | tuż poniżej 4 GiB |
+| Odcięcie prądu | dziennik chroni całą partycję | dziennik chroni to, co jest w `changes.dat`; plik kopiowany w tej chwili obok niego może się uszkodzić |
+| Plik wymiany | tak | nie, tylko partycja wymiany |
+
+W `changes.dat` muszą się zmieścić ustawienia, doinstalowane programy i cały katalog domowy. Duże pliki trzymaj obok, wprost na pendrivie: w systemie jest pod `/mnt/<partycja>`. Instalator zapisuje od razu cały plik, więc na wolnym pendrivie trwa to kilka minut.
+
+**Gdy plik się zapełni,** programy zgłaszają brak miejsca, ale system nadal się uruchamia, a po skasowaniu czegoś wszystko wraca do normy. Ile zostało: `df -h /mnt/live/memory/changes`.
+
+**Powiększenie pliku** (do 4095 MiB) robisz z innego systemu live, gdy PorteuX nie działa z tego pendrive'a:
+
+```bash
+cd /mnt/<partycja>/porteux
+truncate -s 3000M changes.dat
+e2fsck -f changes.dat
+resize2fs changes.dat
+```
+
+PorteuX 2.x ma w tym pliku xfs zamiast ext4, bo jądro 2.9 nie przyjmuje tam ext4. Do instalacji 2.x na FAT32 system live musi mieć `mkfs.xfs`.
 
 ## Moduły opcjonalne
 
@@ -178,7 +206,7 @@ Prawie każdy problem z aktualizacją sprowadza się do jednego: **czy bieżąca
 cat /proc/cmdline
 ```
 
-- jest `changes=/porteux` → wszystko OK, helper będzie w `PATH`,
+- jest `changes=/porteux` (na FAT32 `changes=/porteux/changes.dat`) → wszystko OK, helper będzie w `PATH`,
 - jest `changes=EXIT:/porteux` → tryb live: zmiany w RAM do czystego zamknięcia,
 - **nie ma `changes=` w ogóle** → sesja bez Twojej warstwy: nie ma helpera, nie ma Twoich kont, root ma fabryczne `toor`. Patrz „Rozwiązywanie problemów" niżej.
 
