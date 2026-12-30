@@ -62,8 +62,8 @@ assert_eq "…and marked inside" "1" "$(grep -c 'Mode: changes' "${C}/.persisten
 _reset; rm -r "${MOUNTPOINT}/boot/porteux"; mkdir "${MOUNTPOINT}/boot/syslinux"; _setup PERSISTENCE_SIZE_MIB=1024
 assert_eq "PorteuX 2.x: xfs, it does not start from an ext4 in a file" "mkfs.xfs porteux/changes.dat|mount -t xfs -o loop ${MOUNTPOINT}/porteux/changes.dat ${C}" "$(tail -n +2 "${T}/did" | paste -sd'|')"
 _small() { ( for v in "$@"; do export "${v?}"; done; PARTITION_SCHEME=auto; unset ROOT_PARTITION; lsblk() { echo $(( DISK_MIB * 1048576 )); }; ISO_URL=https://e.pl/porteux-3.0-x.iso; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ); }
-assert_eq "a disk too small for it: said before it is erased, --install and a preset show no screen for the size" "stops fine stops fine" \
-    "$(_small DISK_MIB=3000 SWAP_TYPE=none) $(_small DISK_MIB=4000 SWAP_TYPE=none) $(_small DISK_MIB=4000 SWAP_TYPE=partition SWAP_SIZE_MIB=2048) $(_small DISK_MIB=0 SWAP_TYPE=none)"
+assert_eq "a disk too small for it: said before it is erased, --install and a preset show no screen for the size" "stops stops fine stops fine" \
+    "$(_small DISK_MIB=3000 SWAP_TYPE=none) $(_small DISK_MIB=3072 SWAP_TYPE=none) $(_small DISK_MIB=4000 SWAP_TYPE=none) $(_small DISK_MIB=4000 SWAP_TYPE=partition SWAP_SIZE_MIB=2048) $(_small DISK_MIB=0 SWAP_TYPE=none)"
 assert_eq "…--resume looks at the partition that is there" "stops" "$( ( _KEEP_DISK=1 PARTITION_SCHEME=auto; lsblk() { if [[ "${*: -1}" == /dev/zz2 ]]; then echo $(( 2000 * 1048576 )); else echo $(( 64000 * 1048576 )); fi; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ) )"
 _problem() { ( ISO_URL="https://e.pl/porteux-$1-current-lxqt-1-x86_64.iso"; for v in "${@:2}"; do export "${v?}"; done; command() { [[ "$*" != "-v mkfs.xfs" ]]; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ); }
 assert_eq "…without mkfs.xfs that is said before the disk is touched, and only when it matters" "stops fine fine fine" "$(_problem 2.9) $(_problem 3.0) $(_problem 2.9 FILESYSTEM=ext4) $(_problem 2.9 PERSISTENCE_MODE=none)"
@@ -172,7 +172,7 @@ _screen() { ( disk_mib="$1"; shift; : > "${T}/answers"; if [[ $# -gt 0 ]]; then 
     screen_persistence_config >/dev/null 2>&1; echo "${PERSISTENCE_SIZE_MIB:-none} $(paste -sd, "${T}/asked")" ); }
 unset PERSISTENCE_SIZE_MIB
 assert_eq "a 32 GB stick: the most a FAT32 file can have" "4095 offered 4095" "$(_screen 30000 | tr -s '\n')"
-assert_eq "an 8 GB stick: a quarter of the partition" "1780 offered 1780" "$(_screen 7632 | tr -s '\n')"
+assert_eq "an 8 GB stick: a quarter of the partition" "1761 offered 1761" "$(_screen 7632 | tr -s '\n')"
 assert_eq "asked until it fits" "3000 offered 4095,complaint,offered 5000,complaint,offered 3G,complaint,offered 100" "$(_screen 30000 5000 3G 100 3000)"
 assert_eq "ext4: no question" "none " "$(FILESYSTEM=ext4 _screen 30000)"
 assert_eq "no persistence: no question" "none " "$(MODE_CHOSEN=none _screen 30000)"

@@ -50,7 +50,12 @@ changes_file_reserve() {
     if [[ "${NVIDIA_MODULE:-no}" == "yes" ]]; then echo $(( CHANGES_FILE_RESERVE_MIB + CHANGES_FILE_NVIDIA_MIB )); else echo "${CHANGES_FILE_RESERVE_MIB}"; fi
 }
 
-# root_size_mib — How large the data partition is, or is going to be. Nothing: not known.
+# root_size_mib — How much a FAT32 on the data partition holds, or is going to hold. Nothing:
+# not known.
+#
+# Always a little less than df says once it is there. A disk of 3 GiB passed the first phase
+# by its size, was erased, and turned out 7 MiB too small: the tables of FAT32 and the
+# alignment of the partitions take some.
 root_size_mib() {
     local size
     if [[ "${PARTITION_SCHEME:-auto}" == "auto" && "${_KEEP_DISK:-0}" != "1" ]] && ! resuming_in_wizard; then
@@ -59,6 +64,7 @@ root_size_mib() {
         if (( size == 0 )); then return 0; fi
         size=$(( size - ESP_SIZE_MIB ))
         if [[ "${SWAP_TYPE:-}" == "partition" ]]; then size=$(( size - ${SWAP_SIZE_MIB:-${SWAP_DEFAULT_SIZE_MIB}} )); fi
+        size=$(( size - size / 100 - 4 ))
         echo "$(( size > 0 ? size : 0 ))"
         return 0
     fi
@@ -70,7 +76,7 @@ root_size_mib() {
     else
         size=$(disk_get_free_space_mib "${TARGET_DISK:-}")
     fi
-    if (( size > 0 )); then echo "${size}"; fi
+    if (( size > 0 )); then echo "$(( size - size / 100 ))"; fi
 }
 
 # changes_file_limit <MiB of the partition> — The largest file that leaves room for the system
