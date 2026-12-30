@@ -18,14 +18,24 @@ RESUME_PROBLEM=""
 
 # _mount_installed_root — Mount the root of an installed system read-only
 #
+# Untouched first: this looks at every disk of the computer, and most of what is there
+# belongs to others (void#56). Only an interrupted installation of ours is mounted again
+# with its journal replayed, because after a power cut part of it is still in there. It
+# is recognised without that, see checkpoint_settle. A finished one keeps its
+# checkpoints as well, and it may be hibernated: that one is not.
+#
 # btrfs: subvol=@ first. This installer makes no subvolumes, but another system
 # may have them, and its /tmp is not at the top level.
 _mount_installed_root() {
-    local part="$1" fstype="$2" mp="$3"
-    if [[ "${fstype}" == "btrfs" ]] && mount -o ro,subvol=@ "${part}" "${mp}" 2>/dev/null; then
-        return 0
+    local part="$1" fstype="$2" mp="$3" subvol=""
+    if [[ "${fstype}" == "btrfs" ]] && mount_untouched "${part}" "${fstype}" "${mp}" subvol=@; then
+        subvol=",subvol=@"
+    else
+        mount_untouched "${part}" "${fstype}" "${mp}" || return 1
     fi
-    mount -o ro "${part}" "${mp}" 2>/dev/null
+    _is_resumable "$(get_uuid "${part}" || true)" "${mp}" || return 0
+    release_untouched "${mp}" || return 1
+    mount -o "ro${subvol}" "${part}" "${mp}" 2>/dev/null
 }
 
 # _existing_root_mount — Where the root of partition $1 is mounted already
@@ -58,13 +68,17 @@ with_installed_root() {
         return "${rc}"
     fi
 
+    # The options go by the filesystem, so by the one it has, not by what a config calls it
+    local real
+    real=$(blkid -p -s TYPE -o value "${part}" 2>/dev/null) || real=""
+    fstype="${real:-${fstype}}"
     mp=$(mktemp -d "${TMPDIR:-/tmp}/porteux-resume.XXXXXX") || return 32
     if ! _mount_installed_root "${part}" "${fstype}" "${mp}"; then
         rmdir "${mp}" 2>/dev/null || true
         return 32
     fi
     "$@" "${mp}" || rc=$?
-    umount "${mp}" 2>/dev/null || umount -l "${mp}" 2>/dev/null || true
+    release_untouched "${mp}" || true
     rmdir "${mp}" 2>/dev/null || true
     return "${rc}"
 }
