@@ -36,9 +36,10 @@ dd() {
     echo "dd ${of#"${MOUNTPOINT}"/} ${n}" >> "${T}/did"; [[ -z "${NO_ROOM:-}" ]] || return 1; truncate -s "${n}M" "${of}"
 }
 mkfs.ext4() { echo "mkfs.ext4 ${*: -1}" | sed "s|${MOUNTPOINT}/||" >> "${T}/did"; }
+mkfs.xfs() { echo "mkfs.xfs ${*: -1}" | sed "s|${MOUNTPOINT}/||" >> "${T}/did"; }
 df() { printf 'Filesystem 1M-blocks Used Available Capacity Mounted\n/dev/zz2 %s 700 %s 5%% /\n' "${PART:-24000}" "${FREE:-23000}"; }
 sync() { :; }; fsfreeze() { :; }; dialog_infobox() { :; }
-_reset() { rm -rf "${MOUNTPOINT}" "${T}/cp"; mkdir -p "${MOUNTPOINT}/porteux" "${T}/cp"; echo "${MOUNTPOINT}" > "${MOUNTED}"; : > "${T}/did"; CHECKPOINT_DIR="${T}/cp"; FS=vfat; }
+_reset() { rm -rf "${MOUNTPOINT}" "${T}/cp"; mkdir -p "${MOUNTPOINT}/porteux" "${MOUNTPOINT}/boot/porteux" "${T}/cp"; echo "${MOUNTPOINT}" > "${MOUNTED}"; : > "${T}/did"; CHECKPOINT_DIR="${T}/cp"; FS=vfat; }
 export FILESYSTEM=fat32 PERSISTENCE_MODE=changes BOOT_MODE=normal USERNAME=jan ROOT_PARTITION=/dev/zz2 ESP_PARTITION=/dev/zz1 TARGET_DISK=/dev/zz
 C="${MOUNTPOINT}/porteux/changes"
 
@@ -57,6 +58,11 @@ _reset; _setup PERSISTENCE_SIZE_MIB=1024
 assert_eq "made with the size asked for, formatted and mounted where the folder is elsewhere" \
     "dd porteux/changes.dat 1024|mkfs.ext4 porteux/changes.dat|mount -t ext4 -o loop ${MOUNTPOINT}/porteux/changes.dat ${C}" "$(paste -sd'|' "${T}/did")"
 assert_eq "…and marked inside" "1" "$(grep -c 'Mode: changes' "${C}/.persistence" || true)"
+# aufs in the kernel of 2.9 refuses the top directory of an ext4, and the file is mounted by that
+_reset; rm -r "${MOUNTPOINT}/boot/porteux"; mkdir "${MOUNTPOINT}/boot/syslinux"; _setup PERSISTENCE_SIZE_MIB=1024
+assert_eq "PorteuX 2.x: xfs, it does not start from an ext4 in a file" "mkfs.xfs porteux/changes.dat|mount -t xfs -o loop ${MOUNTPOINT}/porteux/changes.dat ${C}" "$(tail -n +2 "${T}/did" | paste -sd'|')"
+_problem() { ( ISO_URL="https://e.pl/porteux-$1-current-lxqt-1-x86_64.iso"; for v in "${@:2}"; do export "${v?}"; done; command() { [[ "$*" != "-v mkfs.xfs" ]]; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ); }
+assert_eq "…without mkfs.xfs that is said before the disk is touched, and only when it matters" "stops fine fine fine" "$(_problem 2.9) $(_problem 3.0) $(_problem 2.9 FILESYSTEM=ext4) $(_problem 2.9 PERSISTENCE_MODE=none)"
 _reset; _setup PERSISTENCE_SIZE_MIB=
 assert_eq "no size in the config: a quarter of the partition, but never more than FAT32 takes" "dd porteux/changes.dat 4095" "$(grep dd "${T}/did")"
 _reset; _setup PERSISTENCE_SIZE_MIB= PART=8000 FREE=7000

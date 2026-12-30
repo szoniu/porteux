@@ -10,7 +10,7 @@ source "${LIB_DIR}/protection.sh"
 #                       (NOT changes=EXIT:/porteux — that's the live-USB mode that
 #                       buffers in RAM and only saves at clean shutdown.)
 #   changes=/porteux/changes.dat — the same on FAT32, where a folder cannot hold them:
-#                       PorteuX checks the ext4 in the file at every start and mounts it.
+#                       PorteuX mounts the filesystem in the file at every start.
 #   (no changes= parameter) — immutable mode (changes lost on reboot)
 persistence_setup() {
     local target="${MOUNTPOINT:?MOUNTPOINT not set}"
@@ -62,13 +62,31 @@ changes_file_default() {
     echo "${size}"
 }
 
+# changes_file_problem — Why PorteuX would not start from the file. Nothing: it would.
+# Asked before the disk is touched, so by the name of the ISO.
+changes_file_problem() {
+    [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" ]] || return 0
+    if [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-[0-2]\. ]] && ! command -v mkfs.xfs >/dev/null; then
+        echo "On FAT32 PorteuX 2.x needs its changes in an xfs, and this live system has no mkfs.xfs. Install xfsprogs, take an ISO of PorteuX 3.0, or another filesystem than FAT32."
+    fi
+}
+
+# _changes_file_fstype — The filesystem in the file: ext4, and xfs for PorteuX 2.x
+#
+# The file is mounted by its top directory, and aufs in the kernel of 2.9 refuses the one of
+# an ext4 ("on a remote filesystem", 7.3.1). A directory below it would do, but that is not
+# up to us. xfs passes there and is built into the kernels of 2.7 to 3.0.
+_changes_file_fstype() {
+    if [[ -d "${MOUNTPOINT}/boot/porteux" ]]; then echo ext4; else echo xfs; fi
+}
+
 # _make_changes_file — The file with the changes, for a system on FAT32 (porteux#5)
 #
 # Mounted where the folder is on other filesystems, so that the phases which write there
 # need not know about it. FAT32 knows no holes in a file, so all of it is written, zeros
 # included.
 _make_changes_file() {
-    local target="$1" part size max cp_name
+    local target="$1" part size max cp_name fstype
     local file="${target}/${PORTEUX_CHANGES_FILE}" dir="${target}/${PORTEUX_CHANGES_DIR}"
 
     part=$(df -Pm "${target}" 2>/dev/null | awk 'NR == 2 { print $2 }') || part=""
@@ -91,11 +109,16 @@ _make_changes_file() {
 
     dialog_infobox "Installing" "Writing the file for the changes, ${size} MiB.\n\nOn a slow USB stick this takes several minutes." || true
     try "Creating the file for the changes (${size} MiB)" dd if=/dev/zero of="${file}" bs=1M count="${size}" conv=fsync
-    try "Formatting the file for the changes" mkfs.ext4 -q -F -L changes "${file}"
+    fstype=$(_changes_file_fstype)
+    if [[ "${fstype}" == "xfs" ]]; then
+        try "Formatting the file for the changes" mkfs.xfs -q -f -L changes "${file}"
+    else
+        try "Formatting the file for the changes" mkfs.ext4 -q -F -L changes "${file}"
+    fi
     # "Continue" after an error too: without the file the accounts and all settings would go
     # into a folder that PorteuX does not read
     mkdir -p "${dir}"
-    if [[ "$(stat -c %s "${file}" 2>/dev/null)" != "$(( size * 1048576 ))" ]] || ! mount -t ext4 -o loop "${file}" "${dir}"; then
+    if [[ "$(stat -c %s "${file}" 2>/dev/null)" != "$(( size * 1048576 ))" ]] || ! mount -t "${fstype}" -o loop "${file}" "${dir}"; then
         die "The file for the changes could not be made, and without it the system would have neither your account nor your settings. Run ./install.sh --resume to try again."
     fi
     einfo "The changes go into /${PORTEUX_CHANGES_FILE} (${size} MiB)"

@@ -69,8 +69,8 @@ readonly PORTEUX_PERSISTENCE_DIR="${PORTEUX_BASE_DIR}"
 readonly PORTEUX_CHANGES_DIR="${PORTEUX_BASE_DIR}/changes"
 readonly PORTEUX_BOOT_DIR="boot"
 # FAT32 has no owners, permissions or links, so the first stage of PorteuX refuses a folder
-# of changes there and keeps everything in RAM. On such a partition the changes are an ext4
-# in this file. A file on FAT32 ends one byte below 4 GiB.
+# of changes there and keeps everything in RAM. On such a partition the changes are a
+# filesystem in this file. A file on FAT32 ends one byte below 4 GiB.
 readonly PORTEUX_CHANGES_FILE="${PORTEUX_BASE_DIR}/changes.dat"
 readonly CHANGES_FILE_MIN_MIB=512
 readonly CHANGES_FILE_MAX_MIB=4095
