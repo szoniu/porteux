@@ -241,7 +241,7 @@ sudo porteux-update-modules --upgrade-base --iso /mnt/usb  # użyj już zamontow
 Co robi:
 - wykrywa Twój wariant pulpitu z modułu `003-<pulpit>` w `/porteux/base` i bierze pasujące ISO (kde/xfce/lxqt/…), sprawdza jego sumę, a po udanej podmianie kasuje plik,
 - podmienia `000`–`003` + `vmlinuz`/`initrd` i mikrokod (+ `EFI/BOOT`), **zostawia `/porteux/changes` (Twoje dane), `/porteux/modules` i `/porteux/optional`**, zachowuje Twój `porteux.cfg` (czyli `DEFAULT`, `changes=`, `login=`),
-- backup starej bazy i plików bootowych → `/porteux/.upgrade-backup-<data>`, a na końcu wypisuje gotowe polecenia **rollbacku** (drukowane także wtedy, gdy upgrade przerwie się w połowie).
+- backup starej bazy i plików bootowych → `/porteux/.upgrade-backup-<data>`, w tym `rollback.sh`: `sudo bash /mnt/<dev>/porteux/.upgrade-backup-<data>/rollback.sh` przywraca poprzednią wersję, także po aktualizacji przerwanej w połowie.
 
 > **Jądro istnieje w DWÓCH kopiach.** Instalacja trzyma `vmlinuz`/`initrd` zarówno na partycji danych, jak i na ESP — i to z ESP startuje komputer. Podmiana tylko jednej kopii = stare jądro przy nowej bazie, czyli brak pasujących `/lib/modules` i system, który nie wstaje. Helper sam znajduje ESP na tym samym dysku i aktualizuje obie kopie; gdy nie ma pewności, że zna wszystkie, **przerywa przed tknięciem czegokolwiek** i każe wskazać ją jawnie. PorteuX na innym dysku (np. pendrive, z którego startujesz) zostaje nietknięty:
 >

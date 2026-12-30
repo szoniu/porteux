@@ -54,8 +54,12 @@ _upgrade() {
         --upgrade-base --base-dir "${M}/zz2/porteux/base" --iso "${T}/iso" "$@" > "${T}/out" 2>&1 || rc=$?
     echo "${rc}"
 }
-# _rollback — run what it has printed; the code
-_rollback() { local rc=0; sed -n '/^ROLLBACK/,/^  sync/p' "${T}/out" | sed 1d > "${T}/rollback.sh"; bash -e "${T}/rollback.sh" >/dev/null 2>&1 || rc=$?; echo "${rc}"; }
+# _rollback — run the script it names; the code
+_rollback() {
+    local rc=0 script
+    script=$(sed -n 's/^ROLLBACK.*: *bash //p' "${T}/out" | head -1); eval "script=${script}"
+    bash "${script:-/nowhere}" >/dev/null 2>&1 || rc=$?; echo "${rc}"
+}
 # _state <root> <kernel directory> — vmlinuz, initrd, both microcodes, settings, loader
 _state() { ( cd "$1"; cat "$2"/{vmlinuz,initrd.zst,intel-ucode.img,amd-ucode.img,porteux.cfg} EFI/BOOT/bootx64.efi ) 2>&1 | paste -sd, -; }
 _base() { ( cd "${M}/zz2/porteux/base"; printf '%s ' *; cat ./*.xzm | sort -u ) | paste -sd' ' -; }
@@ -70,8 +74,8 @@ assert_eq "the base is the new one" "${NEW_BASE}" "$(_base)"
 assert_eq "kernel, initrd, microcode and loader on the ESP too, with the settings kept" "${NEW}" "$(_state "${M}/zz1" boot/porteux)"
 assert_eq "…and on the data partition" "${NEW}" "$(_state "${M}/zz2" boot/porteux)"
 assert_eq "the changes of the user are left alone" "mine" "$(cat "${M}/zz2/porteux/changes/file")"
-echo "=== Rollback, with the commands it has printed ==="
-assert_eq "they run without an error" 0 "$(_rollback)"
+echo "=== Rollback, with the script it has left ==="
+assert_eq "it runs without an error" 0 "$(_rollback)"
 assert_eq "the old base" "${OLD_BASE}" "$(_base)"
 assert_eq "the old boot files, both copies" "${OLD}|${OLD}" "$(_state "${M}/zz1" boot/porteux)|$(_state "${M}/zz2" boot/porteux)"
 
@@ -107,7 +111,10 @@ assert_eq "the only other kernel is on another disk: asks, in BIOS mode too" "1 
 assert_eq "…naming it" 1 "$(grep -c -- "--esp ${M}/yy1" "${T}/out" || true)"
 assert_eq "…named with --esp it gets the new kernel" "0 ${NEW}" "$(_upgrade --esp "${M}/yy1") $(_state "${M}/yy1" boot/porteux)"
 _elsewhere
+assert_eq "…--force is about a base in use, not about this" "1 ${OLD}" "$(_upgrade --force) $(_state "${M}/yy1" boot/porteux)"
 assert_eq "…with --no-esp it does not" "0 ${OLD}" "$(_upgrade --no-esp) $(_state "${M}/yy1" boot/porteux)"
+_elsewhere; mkdir -p "${M}/yy1/porteux/base"; echo old > "${M}/yy1/porteux/base/001-core-1.xzm"
+assert_eq "a whole PorteuX named with --esp: refused, its base would not fit its kernel" "1 ${OLD_BASE} ${OLD}" "$(_upgrade --esp "${M}/yy1") $(_base) $(_state "${M}/yy1" boot/porteux)"
 # Two sticks without a partition table: neither has a disk above it
 _system 3 3 one; _boot "${M}/yy" boot/porteux old; printf '%s\n' "/dev/zz ${M}/zz2 ext4 rw 0 0" "/dev/yy ${M}/yy vfat rw 0 0" > "${T}/mounts"; echo "/dev/zz ext4" > "${T}/parts"
 assert_eq "two disks without partitions are not one disk" "1 ${OLD}" "$(EFI=/nowhere _upgrade) $(_state "${M}/yy" boot/porteux)"
@@ -133,7 +140,7 @@ _not_mounted; echo "/dev/zz2 ext4" > "${T}/parts"
 assert_eq "BIOS and no such partition: goes on" "0 ${NEW}" "$(EFI=/nowhere _upgrade) $(_state "${M}/zz2" boot/porteux)"
 # Everything on one FAT32 partition: that is the one it starts from
 _not_mounted; echo "/dev/zz2 ${M}/zz2 vfat rw 0 0" > "${T}/mounts"; echo "/dev/zz2 vfat" > "${T}/parts"
-assert_eq "BIOS and one FAT partition with everything on it: goes on" 0 "$(EFI=/nowhere _upgrade)"
+assert_eq "BIOS and one FAT partition with everything on it: goes on" "0 ${NEW}" "$(EFI=/nowhere _upgrade) $(_state "${M}/zz2" boot/porteux)"
 _not_mounted
 assert_eq "told that there is none: goes on" 0 "$(_upgrade --no-esp)"
 _system 3 3; rm "${T}/iso/boot/porteux/vmlinuz"
@@ -180,6 +187,20 @@ _system 3 3; printf '#!/bin/sh\ncase "$1" in *base/000*) exit 1 ;; esac\nexec "%
 assert_eq "…not even the first module" 1 "$(_upgrade)"
 rm "${B}/mv"
 assert_eq "…its rollback runs to the end" "0 ${OLD_BASE}" "$(_rollback) $(_base)"
+
+# A connection that breaks: SSH takes the shell down with SIGHUP
+_system 3 3; printf '#!/bin/sh\ncase "$1" in *base/002*) kill -HUP "$PPID"; sleep 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "${B}/mv"; chmod +x "${B}/mv"
+rc=$(_upgrade); rm "${B}/mv"
+assert_eq "cut off by a signal: it does not go on, and leaves the way back" "yes 0 ${OLD_BASE} ${OLD}" "$([[ "${rc}" != 0 ]] && echo yes) $(_rollback) $(_base) $(_state "${M}/zz1" boot/porteux)"
+# The same release again: the new files have the names of the old ones
+_system 3 3; rm "${T}/iso/porteux/base/"*; for n in 000-kernel-1 001-core-1 002-gui-1 002-xtra-1 003-lxqt-1; do echo new > "${T}/iso/porteux/base/${n}.xzm"; done
+printf '#!/bin/sh\ncase "$1" in *base/001*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "${B}/mv"; chmod +x "${B}/mv"
+rc=$(_upgrade); rm "${B}/mv"
+assert_eq "the same release, stopped half way: nothing old is removed" "1 0 ${OLD_BASE}" "${rc} $(_rollback) $(_base)"
+_system 3 3; for n in 000-kernel-1 001-core-1 002-gui-1 002-xtra-1 003-lxqt-1; do echo new > "${T}/iso/porteux/base/${n}.xzm"; done
+assert_eq "…and after a whole one the old files are back" "0 0 ${OLD_BASE}" "$(_upgrade) $(_rollback) $(_base)"
+_system 3 3; _boot "${T}/iso" boot/syslinux new
+assert_eq "an ISO with both kernel directories" "0 ${NEW}" "$(_upgrade) $(_state "${M}/zz1" boot/porteux)"
 
 echo "=== NVMe: the disk of a partition is not its name without digits ==="
 _system 3 3; _boot "${M}/yy1" boot/porteux old; printf '%s\n' "/dev/nvme0n1p1 ${M}/zz1 vfat rw 0 0" "/dev/nvme0n1p2 ${M}/zz2 ext4 rw 0 0" "/dev/nvme1n1p1 ${M}/yy1 vfat rw 0 0" > "${T}/mounts"; printf '%s\n' "/dev/nvme0n1p1 vfat" "/dev/nvme0n1p2 ext4" > "${T}/parts"

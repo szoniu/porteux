@@ -465,7 +465,7 @@ EOF
     echo "ISO base dir:   ${iso_base}"
 
     local iso_kernel
-    iso_kernel="$(_kernel_dirs "${_iso_mnt}" | head -n1)"
+    read -r iso_kernel <<< "$(_kernel_dirs "${_iso_mnt}")" || true
     [[ -n "${iso_kernel}" ]] || { echo "ERR: no kernel under ${_iso_mnt}/{${KERNEL_DIRS// /,}} — not a PorteuX ISO? Nothing has been changed." >&2; exit 1; }
 
     # ---- which media carry boot files -----------------------------------------
@@ -495,6 +495,7 @@ EOF
         r="$(cd "${c}" 2>/dev/null && pwd -P)" || { echo "ERR: --esp ${c} is not a directory" >&2; exit 1; }
         [[ -n "$(_kernel_dirs "${r}")" ]] || { echo "ERR: --esp ${c} has no kernel of PorteuX on it. Nothing has been changed." >&2; exit 1; }
         _add_root "${r}"
+        _has_root "${r}" || { echo "ERR: --esp ${c} is another installation, with a base of its own: its new kernel would not fit that. Nothing has been changed." >&2; exit 1; }
     done
     # The FAT partitions of that disk, wherever they are mounted
     local unseen="" part type
@@ -520,7 +521,7 @@ EOF
         printf '%s' "${elsewhere}"
     fi
 
-    if [[ ${#boot_roots[@]} -eq 1 && ${NO_ESP} -ne 1 && ${FORCE} -ne 1 ]]; then
+    if [[ ${#boot_roots[@]} -eq 1 && ${NO_ESP} -ne 1 ]]; then
         # In BIOS mode there may really be only one: then the FAT partition of that disk is
         # mounted and has no kernel on it, or there is no such partition.
         if [[ -d "${EFI_DIR:-/sys/firmware/efi}" || -z "${disk}" || -n "${unseen}" || -n "${elsewhere}" ]]; then
@@ -567,7 +568,7 @@ EOF
 
     # Per-medium backup of the boot files, BEFORE anything is overwritten. Each copy
     # gets a line of the rollback, so that one can only name what is really there.
-    local i=0 base_moved=0
+    local i=0
     local -a undo=()
     for r in "${boot_roots[@]}"; do
         for kdir in $(_kernel_dirs "${r}"); do
@@ -587,27 +588,40 @@ EOF
         i=$((i+1))
     done
 
-    # Rollback text is printed on success AND from the ERR trap, so an abort in
-    # the middle of the swap never leaves the user without recovery instructions.
+    # The way back is a script next to the backup, written before anything is changed and
+    # good at any moment: a broken connection leaves no text on the screen to copy from.
+    # A new module that has the name of an old one is removed only when the old one is in
+    # the backup already.
+    local name
+    {
+        echo '#!/usr/bin/env bash'
+        echo "# porteux-update-modules, ${stamp}: brings back the base and the boot files from before the upgrade"
+        echo 'set -e'
+        for f in "${iso_base}"/*.xzm; do
+            name="${f##*/}"
+            if [[ -e "${BASE_MODULES_DIR}/${name}" ]]; then printf '[ ! -e %q ] || ' "${bak}/modules/${name}"; fi
+            printf 'rm -f %q\n' "${BASE_MODULES_DIR}/${name}"
+        done
+        printf 'for m in %q/modules/*.xzm; do [ ! -e "$m" ] || mv "$m" %q/; done\n' "${bak}" "${BASE_MODULES_DIR}"
+        printf '%s\n' "${undo[@]}" 'sync' 'echo "The previous base and kernel are back. Reboot."'
+    } > "${bak}/rollback.sh"
+    # Said on success AND when the swap is cut short. Once: with set -E the trap also fires
+    # in the function that has failed.
+    local hinted=0
     _ub_rollback_hint() {
+        [[ ${hinted} -eq 0 ]] || return 0
+        hinted=1
         echo
-        echo "ROLLBACK (restores the previous base and boot files):"
-        # Until all of the old base is in the backup, what is in base/ is still the old one
-        if [[ ${base_moved} -eq 1 ]]; then printf '  rm -f %q/00[0-3]-*.xzm\n' "${BASE_MODULES_DIR}"; fi
-        if compgen -G "${bak}/modules/*.xzm" >/dev/null; then printf '  mv %q/modules/*.xzm %q/\n' "${bak}" "${BASE_MODULES_DIR}"; fi
-        printf '  %s\n' "${undo[@]}"
-        echo "  sync"
+        printf 'ROLLBACK (brings back the previous base and boot files): bash %q\n' "${bak}/rollback.sh"
     }
 
-    # From here on the install is mid-swap: any abort must print the rollback.
-    # Once: with set -E the trap also fires in the function that has failed.
-    local hinted=0
-    trap 'if [[ ${hinted} -eq 0 ]]; then hinted=1; _ub_rollback_hint >&2; fi' ERR
+    # From here on the install is mid-swap
+    trap '_ub_rollback_hint >&2' ERR
+    trap '_ub_rollback_hint >&2 || true; exit 130' INT TERM HUP
     for f in "${BASE_MODULES_DIR}"/000-*.xzm "${BASE_MODULES_DIR}"/001-*.xzm \
              "${BASE_MODULES_DIR}"/002-*.xzm "${BASE_MODULES_DIR}"/003-*.xzm; do
         if [[ -e "$f" ]]; then mv "$f" "${bak}/modules/"; fi
     done
-    base_moved=1
 
     # ---- install the new base + boot ------------------------------------------
     echo "Installing new base modules ..."
@@ -631,7 +645,7 @@ EOF
     # merged; add them by hand if you need them.
 
     sync
-    trap - ERR
+    trap - ERR INT TERM HUP
     _ub_cleanup
     # What was fetched here is not needed any more; a file given with --iso is not ours
     if [[ -n "${downloaded}" ]]; then rm -f "${downloaded}"; fi
