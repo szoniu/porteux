@@ -510,13 +510,15 @@ detect_esp() {
             # Check for Windows Boot Manager
             local tmp_mount
             tmp_mount=$(mktemp -d /tmp/esp-check-XXXXXX)
-            if mount -o ro "${part}" "${tmp_mount}" 2>/dev/null; then
+            # FAT has no journal that a read-only mount would replay. Nothing else is
+            # mounted here, whatever the type of the partition says.
+            if mount -t vfat -o ro "${part}" "${tmp_mount}" 2>/dev/null; then
                 if [[ -d "${tmp_mount}/EFI/Microsoft/Boot" ]]; then
                     WINDOWS_DETECTED=1
                     WINDOWS_ESP="${part}"
                     einfo "Windows Boot Manager found on ${part}"
                 fi
-                umount "${tmp_mount}" 2>/dev/null
+                umount "${tmp_mount}" 2>/dev/null || true
             fi
             rmdir "${tmp_mount}" 2>/dev/null || true
         fi
@@ -532,6 +534,8 @@ detect_esp() {
 detect_installed_oses() {
     declare -gA DETECTED_OSES=()
     LINUX_DETECTED=0
+    # Filesystems nobody can say of whether a system is on them (void#56)
+    declare -g UNREADABLE_PARTITIONS=""
 
     einfo "Scanning for installed operating systems..."
 
@@ -546,21 +550,28 @@ detect_installed_oses() {
         done
 
         case "${fstype}" in
-            ext4|xfs)
+            ext2|ext3|ext4|xfs|f2fs)
                 _detect_linux_on_partition "${part}" "${fstype}" ""
                 ;;
             btrfs)
                 _detect_linux_on_partition "${part}" "${fstype}" ""
-                if [[ -z "${DETECTED_OSES[${part}]:-}" ]]; then
-                    # btrfs fallback: try subvol=@  (openSUSE, Ubuntu)
-                    _detect_linux_on_partition "${part}" "${fstype}" "@"
-                fi
+                # Always: with one system found there can be another next to it, and the
+                # user has to read the names of all that would be erased
+                _detect_linux_on_partition "${part}" "${fstype}" "subvolid=5"
                 ;;
             ntfs)
                 _detect_ntfs_on_partition "${part}"
                 ;;
         esac
     done < <(lsblk -lno PATH,FSTYPE 2>/dev/null | awk '$2 != "" {print}')
+
+    # Like a container: that nobody can look into it is enough to ask for ERASE
+    for part in ${UNREADABLE_PARTITIONS}; do
+        # The second look at a btrfs can have found what the first one did not see
+        [[ -z "${DETECTED_OSES[${part}]:-}" ]] || continue
+        DETECTED_OSES["${part}"]="Unreadable filesystem — contents unknown"
+        LINUX_DETECTED=1
+    done
 
     export LINUX_DETECTED DETECTED_OSES
 
@@ -577,45 +588,117 @@ detect_installed_oses() {
     serialize_detected_oses
 }
 
-# _detect_linux_on_partition — Try to find /etc/os-release on a Linux partition
-# Args: partition fstype [subvol]
+# _note_unreadable <partition> — Nobody can say whether a system is on it, or another one
+_note_unreadable() {
+    local known="${DETECTED_OSES[$1]:-}"
+    if [[ -n "${known}" ]]; then
+        if [[ "${known}" != *"(and possibly others)" ]]; then DETECTED_OSES["$1"]="${known} (and possibly others)"; fi
+        return 0
+    fi
+    if [[ " ${UNREADABLE_PARTITIONS:-} " != *" $1 "* ]]; then UNREADABLE_PARTITIONS+=" $1"; fi
+}
+
+# _journal_replayed <partition> — Is it mounted, and not in a way that skips the journal?
+_journal_replayed() {
+    local options
+    _device_in_use "$1" || return 1
+    # Nothing for the second disk of a btrfs: then nobody knows
+    options=$(findmnt -rn -o OPTIONS -S "$1" 2>/dev/null) || options=""
+    [[ -n "${options}" && "${options}" != *nologreplay* && "${options}" != *norecovery* && "${options}" != *noload* ]]
+}
+
+# _os_releases <directory> <depth> — Every etc/os-release below it, one per line
+# Fails when something could not be read: then the list says nothing about the rest.
+#
+# In a btrfs each subvolume can hold a system: @ of openSUSE, Ubuntu and Void, root of
+# Fedora, @rootfs of Debian, or systems/arch of somebody with ideas of his own. Those
+# three first: what else is there may be an old copy. Deeper than 2 only in a mount of our
+# own: below that of somebody else other disks can be mounted, and network ones. Not into
+# a Nix store: it has tens of thousands of directories, and none of them is a system.
+_os_releases() {
+    local list rc=0
+    local -a store=(-path '*/nix/store' -o -path '*/@nix/store')
+    # /nix on a btrfs of its own; any other directory can be called store
+    if [[ -d "$1/store/.links" ]]; then store+=(-o -path ./store); fi
+    list=$(cd "$1" && find . -maxdepth "$2" \( "${store[@]}" \) -prune -o -path '*/etc/os-release' -print 2>/dev/null) || rc=1
+    awk 'NF { n = 4; if ($0 ~ /^\.\/etc\//) n = 0; if ($0 ~ /^\.\/@\//) n = 1; if ($0 ~ /^\.\/root\//) n = 2; if ($0 ~ /^\.\/@rootfs\//) n = 3
+              print n "\t" $0 }' <<< "${list}" | LC_ALL=C sort | cut -f2-
+    return "${rc}"
+}
+
+# _os_name <directory> <file> — PRETTY_NAME from the os-release found there, or nothing
+#
+# Only from below that directory: a link in it can lead into the running system, whose
+# name would then stand for the one on the disk. And as text one can show: somebody else
+# has written it.
+_os_name() {
+    local base path="$1/$2" to name
+    base=$(readlink -f "$1") || return 0
+    if [[ -L "${path}" ]]; then
+        to=$(readlink "${path}") || return 0
+        if [[ "${to}" == /* ]]; then path="$1/${2%etc/os-release}${to}"; fi
+    fi
+    path=$(readlink -f "${path}") || return 0
+    [[ "${path}" == "${base%/}/"* && -f "${path}" ]] || return 0
+    name=$(head -c 65536 "${path}" 2>/dev/null | sed -n 's/^PRETTY_NAME="\?\([^"]*\)"\?$/\1/p' | head -1 | \
+        tr -d '[:cntrl:]\\|' | LC_ALL=C sed $'s/\302[\200-\237]/?/g') || true    # taken out, its neighbours could make a new one
+    printf '%s' "${name:0:80}"
+}
+
+# _detect_linux_on_partition <partition> <fstype> [mount option] — Find /etc/os-release
+#
+# What cannot be read, or can be in the journal only, is noted as unreadable: "nothing
+# found" has to mean that there is nothing.
 _detect_linux_on_partition() {
-    local part="$1" fstype="$2" subvol="${3:-}"
+    local part="$1" fstype="$2" option="${3:-}"
+    local existing_mount="" tmp_mount needs_umount=0 unclear=0 files file name names="" replayed=0 depth=2
+    if [[ "${option}" == "subvolid=5" ]]; then depth=4; fi
 
-    # Check if already mounted
-    local existing_mount
-    existing_mount=$(findmnt -n -o TARGET "${part}" 2>/dev/null | head -1) || true
+    # Check if already mounted; that says nothing about the other subvolumes
+    if [[ -z "${option}" ]]; then existing_mount=$(findmnt -n -o TARGET "${part}" 2>/dev/null | head -1) || true; fi
+    if _journal_replayed "${part}"; then replayed=1; fi
 
-    local tmp_mount="" needs_umount=0
     if [[ -n "${existing_mount}" ]]; then
         tmp_mount="${existing_mount}"
     else
-        tmp_mount="/tmp/os-detect-$$"
-        mkdir -p "${tmp_mount}"
-
-        local mount_opts="-o ro"
-        [[ -n "${subvol}" ]] && mount_opts="-o ro,subvol=${subvol}"
-
-        if ! mount ${mount_opts} "${part}" "${tmp_mount}" 2>/dev/null; then
+        tmp_mount=$(mktemp -d /tmp/os-detect-XXXXXX)
+        if ! mount_untouched "${part}" "${fstype}" "${tmp_mount}" "${option}"; then
             rmdir "${tmp_mount}" 2>/dev/null || true
-            return
+            _note_unreadable "${part}"
+            return 0
         fi
         needs_umount=1
     fi
 
-    if [[ -f "${tmp_mount}/etc/os-release" ]]; then
-        local pretty_name
-        pretty_name=$(sed -n 's/^PRETTY_NAME="\?\([^"]*\)"\?$/\1/p' "${tmp_mount}/etc/os-release" | head -1) || true
-        if [[ -n "${pretty_name}" ]]; then
-            DETECTED_OSES["${part}"]="${pretty_name}"
-            LINUX_DETECTED=1
+    names="${DETECTED_OSES[${part}]:-}"    # from the first look at a btrfs
+    files=$(_os_releases "${tmp_mount}" "${depth}") || unclear=1
+    while IFS= read -r file; do
+        [[ -n "${file}" ]] || continue
+        name=$(_os_name "${tmp_mount}" "${file}")
+        # NixOS: its os-release is a link into the store of the running system
+        if [[ -z "${name}" && -e "${tmp_mount}/${file%os-release}NIXOS" ]]; then name="NixOS"; fi
+        # Without a name (cut off by a crash, a link that leads nowhere from here) it is a
+        # system all the same. This is what os-prober calls it.
+        name="${name:-Unknown Linux distribution}"
+        if [[ -z "${names}" ]]; then names="${name}"
+        elif [[ "${names}" != "${name}" && "${names}" != "${name} (also "* && "${names}" != *"(also ${name})"* ]]; then
+            names+=" (also ${name})"
         fi
+    done <<< "${files}"
+    if [[ -n "${names}" ]]; then
+        DETECTED_OSES["${part}"]="${names}"
+        LINUX_DETECTED=1
     fi
 
-    if [[ "${needs_umount}" -eq 1 ]]; then
-        umount "${tmp_mount}" 2>/dev/null || true
-        rmdir "${tmp_mount}" 2>/dev/null || true
+    if [[ "${needs_umount}" -eq 1 ]]; then release_untouched "${tmp_mount}" || unclear=1; fi
+    if [[ -z "${names}" && ${unclear} -eq 0 && ${replayed} -eq 0 ]]; then
+        # Not found, but the journal may know more. Mounted by somebody who skipped it:
+        # nobody can ask the kernel now.
+        if [[ "${needs_umount}" -eq 0 ]] || ! journal_is_empty "${part}" "${fstype}" "${tmp_mount}"; then unclear=1; fi
     fi
+    if [[ "${needs_umount}" -eq 1 ]]; then rmdir "${tmp_mount}" 2>/dev/null || true; fi
+    if [[ ${unclear} -ne 0 ]]; then _note_unreadable "${part}"; fi
+    return 0
 }
 
 # _detect_ntfs_on_partition — Check if NTFS partition is a Windows system drive
@@ -629,11 +712,11 @@ _detect_ntfs_on_partition() {
     if [[ -n "${existing_mount}" ]]; then
         tmp_mount="${existing_mount}"
     else
-        tmp_mount="/tmp/os-detect-$$"
-        mkdir -p "${tmp_mount}"
+        tmp_mount=$(mktemp -d /tmp/os-detect-XXXXXX)
 
-        if ! mount -o ro "${part}" "${tmp_mount}" 2>/dev/null; then
+        if ! mount_untouched "${part}" ntfs "${tmp_mount}"; then
             rmdir "${tmp_mount}" 2>/dev/null || true
+            _note_unreadable "${part}"
             return
         fi
         needs_umount=1
@@ -646,7 +729,7 @@ _detect_ntfs_on_partition() {
     fi
 
     if [[ "${needs_umount}" -eq 1 ]]; then
-        umount "${tmp_mount}" 2>/dev/null || true
+        release_untouched "${tmp_mount}" || true
         rmdir "${tmp_mount}" 2>/dev/null || true
     fi
 }

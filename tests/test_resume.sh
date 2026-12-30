@@ -93,6 +93,7 @@ mount() {
     [[ -d "${src}" ]] || return 32
     cp -a "${src}/." "$4/"
 }
+blockdev() { if [[ "$1" == --getro ]]; then echo 0; fi; }
 umount() { [[ "$1" == "${T}"* ]] && find "$1" -mindepth 1 -delete; }
 udevadm() { :; }
 NAME=porteux-test-root

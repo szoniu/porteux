@@ -302,6 +302,8 @@ bash tests/test_config.sh        # Config save/load round-trip + validation
 bash tests/test_dualboot_partition.sh # Dual-boot: only the partition sfdisk created gets formatted (image file)
 bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
+bash tests/test_untouched.sh     # Looking at partitions of others writes nothing
+bash tests/e2e/look.sh           # ONLY in a test machine, as root: checksums of real filesystems after a look
 bash tests/test_progress.sh      # When the disk may be partitioned, and when never
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
@@ -585,6 +587,9 @@ tail -f /tmp/porteux-installer.log
 - **Checkpoints in `/tmp` on a disk do not make an interrupted installation:** finished ones (`finalize`) are skipped, and only files owned by root count. The config is data, not code: `_is_plain_config` lets through `NAME='value'` lines only.
 - **Another disk chosen in the wizard of `--resume` is a new installation** (`resume_abandon`); the old one stays as it is.
 - **"Nothing found" may be said only after really looking everywhere:** no root, no `lsblk` or `blkid`, and a partition that cannot be mounted have messages of their own (`RESUME_PROBLEM`, code 3), because that one points to a new installation.
+- **Looking at a partition of somebody else goes through `mount_untouched` … `release_untouched`, never `mount -o ro`** (void#56): a read-only mount replays the journal of ext4, xfs and btrfs, so it writes, and under a hibernated system that destroys its files. The device is read-only until it is unmounted; after Ctrl+C `cleanup` gives it back (`UNTOUCHED_LIST`). Only our own unfinished installation (`_is_resumable`) is mounted with its journal; `checkpoint_settle` puts the checkpoints in their place, because xfs keeps them in the journal for up to half a minute.
+- **The kernel of PorteuX has a driver called `ntfs`, and mount(8) asks only for `ntfs3`:** `mount_untouched` tries both, or Windows would be "unreadable".
+- **No system found on a partition means there is none.** Every subvolume of a btrfs is searched (`_os_releases`). What cannot be read is in `UNREADABLE_PARTITIONS` and takes `ERASE`, like LUKS.
 - The ISO is removed only after the `iso_extract` checkpoint is on the disk (`iso_cleanup`).
 - Mounting is idempotent and stops when `MOUNTPOINT` holds the root of another disk. The exit trap unmounts only what this process has mounted (`_TARGET_MOUNTED`).
 - **`_gum_ask` is the only place that starts gum to ask something** (void#54): it switches off the translation of Enter into a line feed (`stty -icrnl`) and restores the terminal on every way out. A key is read in the main shell only by `_gum_read_key`, in a subshell: `read -s` interrupted by Ctrl-C puts back the terminal without echo, after the exit trap.

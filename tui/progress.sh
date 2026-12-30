@@ -151,6 +151,7 @@ screen_progress() {
         # Save config after disk phase
         if [[ "${phase_name}" == "disks" ]]; then
             _save_config_to_target
+            checkpoint_settle
         fi
     done
 

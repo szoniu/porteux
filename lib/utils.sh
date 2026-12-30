@@ -223,6 +223,120 @@ has_network() {
     return 1
 }
 
+# mount_untouched <partition> <fstype> <dir> [option] — Look at a filesystem of
+# somebody else without writing to it (void#56). The option is a subvolume, as in
+# "subvol=@". Always followed by release_untouched <dir>.
+#
+# "ro" alone does write: after an unclean shutdown ext4, xfs, f2fs and btrfs replay their
+# journal first, read-only mount or not. Under a system that is only hibernated that
+# destroys the filesystem. ext4 also finishes deleting files that were still open, with
+# "noload" as well, and notes errors it meets while reading; only a device that is
+# read-only itself keeps it from doing so. So the device stays read-only until the
+# filesystem is unmounted.
+#
+# Without a filesystem type the journal is not skipped, see journal_is_empty.
+#
+# What is seen can be older than what the journal knows. Never take "nothing there" for
+# an answer that allows formatting.
+mount_untouched() {
+    local opts="ro" rc=0 was
+    # In use: whoever mounted it has replayed the journal, and their writes must not fail
+    if _device_in_use "$1"; then
+        mount -o "ro${4:+,$4}" "$1" "$3" 2>/dev/null || return
+        return 0
+    fi
+    case "$2" in
+        ext3|ext4) opts+=",noload" ;;
+        xfs|f2fs)  opts+=",norecovery" ;;
+        btrfs)     opts+=",rescue=nologreplay" ;;
+    esac
+    was=$(blockdev --getro "$1" 2>/dev/null) || was=""
+    case "${was}" in
+        0) # Noted first, so that cleanup can give it back after Ctrl+C. In a file,
+           # because many looks are taken in a subshell.
+           if [[ -z "${UNTOUCHED_LIST:-}" ]]; then UNTOUCHED_LIST=$(mktemp "${TMPDIR:-/tmp}/porteux-untouched.XXXXXX") || return 1; fi
+           echo "$1 $3" >> "${UNTOUCHED_LIST}" || return 1
+           blockdev --setro "$1" 2>/dev/null || rc=1 ;;
+        1) ;;
+        *) return 1 ;;    # no way to protect it
+    esac
+    if [[ ${rc} -eq 0 ]]; then
+        mount -o "${opts}${4:+,$4}" "$1" "$3" 2>/dev/null || rc=$?
+        # mount(8) looks for ntfs3 only, and the driver in the kernel of PorteuX is ntfs
+        if [[ ${rc} -ne 0 && "$2" == "ntfs" ]]; then rc=0; mount -t ntfs -o "${opts}" "$1" "$3" 2>/dev/null || rc=$?; fi
+    fi
+    if [[ ${rc} -ne 0 ]]; then _unlock_untouched "$3"; fi
+    return "${rc}"
+}
+
+# journal_is_empty <partition> <fstype> <dir> — Is what one sees without the journal all
+# there is? Nothing may be mounted from it. Fails also when that cannot be told.
+#
+# The kernel refuses to mount a read-only device with something in the journal, so the
+# mount is the answer. Not for btrfs: it can have a second disk, which is not locked, and
+# the log would be replayed through that one. There the superblock says it: log_root, 8
+# bytes at 96, is 0 without a log.
+#
+# Nor for f2fs: with something to recover it is mounted read-only all the same, and only
+# the log of the kernel says "skipping recovery" (6.12). So nobody can tell.
+journal_is_empty() {
+    if [[ "$2" == "f2fs" ]]; then return 1; fi
+    if [[ "$2" == "btrfs" ]]; then
+        [[ "$(od -An -tu8 -j $(( 65536 + 96 )) -N 8 "$1" 2>/dev/null | tr -d ' ')" == "0" ]]
+        return
+    fi
+    mount_untouched "$1" "" "$3" || return 1
+    # Still open from the look before, it was not asked anything
+    release_untouched "$3"
+}
+
+# release_untouched <dir> — Unmount it and let the device be written to again
+# Fails when it was busy and could only be detached: the filesystem is then still open
+# in the kernel, and mounting it once more would show the same view of it.
+release_untouched() {
+    local rc=0
+    umount "$1" 2>/dev/null || { rc=1; umount -l "$1" 2>/dev/null || true; }
+    _unlock_untouched "$1"
+    return "${rc}"
+}
+
+# release_all_untouched — For cleanup: what a look has left behind when it was stopped
+release_all_untouched() {
+    [[ -n "${UNTOUCHED_LIST:-}" && -f "${UNTOUCHED_LIST}" ]] || return 0
+    local dir
+    while read -r _ dir; do
+        if [[ -z "${dir}" ]]; then continue; fi
+        umount "${dir}" 2>/dev/null || umount -l "${dir}" 2>/dev/null || true
+        _unlock_untouched "${dir}"
+        rmdir "${dir}" 2>/dev/null || true
+    done <<< "$(cat "${UNTOUCHED_LIST}")"
+    rm -f "${UNTOUCHED_LIST}"
+}
+
+# _unlock_untouched <dir> — The devices mount_untouched has locked for this directory
+_unlock_untouched() {
+    local dev dir rest=""
+    [[ -n "${UNTOUCHED_LIST:-}" && -f "${UNTOUCHED_LIST}" ]] || return 0
+    while read -r dev dir; do
+        if [[ -z "${dev}" ]]; then continue; fi
+        if [[ "${dir}" != "$1" ]]; then rest+="${dev} ${dir}"$'\n'; continue; fi
+        blockdev --setrw "${dev}" 2>/dev/null || ewarn "${dev} stays read-only until a restart (blockdev --setrw ${dev})"
+    done <<< "$(cat "${UNTOUCHED_LIST}")"
+    printf '%s' "${rest}" > "${UNTOUCHED_LIST}"
+}
+
+# _device_in_use — Is the device part of something that is mounted or open?
+#
+# findmnt names one device of a btrfs, although others can belong to it: those are in
+# sysfs, for as long as it is mounted. Holders are LUKS, LVM and RAID on top of it.
+_device_in_use() {
+    local name sys="${SYSFS_ROOT:-/sys}"
+    findmnt -rn -S "$1" >/dev/null 2>&1 && return 0
+    name=$(readlink -f "$1") || return 1
+    name="${name##*/}"
+    compgen -G "${sys}/fs/btrfs/*/devices/${name}" >/dev/null || compgen -G "${sys}/class/block/${name}/holders/*" >/dev/null
+}
+
 # checkpoint_set — Mark a phase as completed
 #
 # What the checkpoint stands for goes to the disk first. After a power cut the
@@ -237,6 +351,26 @@ checkpoint_set() {
     fi
     touch "${CHECKPOINT_DIR}/${name}"
     einfo "Checkpoint set: ${name}"
+}
+
+# checkpoint_settle — Put the checkpoints in their place on the disk, not only in the journal
+#
+# --resume looks for an interrupted installation without replaying a journal
+# (mount_untouched). Called once the `disks` phase is noted: from then on there is
+# something to find. xfs keeps what sync has written in the journal for up to half a
+# minute; freezing it puts everything in its place.
+checkpoint_settle() {
+    [[ "${DRY_RUN:-0}" != "1" ]] || return 0
+    sync -f "${CHECKPOINT_DIR}" 2>/dev/null || sync
+    # Only a mounted target: fsfreeze takes any directory and freezes what it lies on.
+    # Ctrl+C must not come in between, everything would hang.
+    # By the filesystem that is there: in the manual scheme the config can be wrong.
+    local fstype
+    fstype=$(findmnt -nro FSTYPE "${MOUNTPOINT}" 2>/dev/null | tail -1) || fstype=""
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null && [[ "${fstype:-${FILESYSTEM:-}}" == "xfs" ]]; then
+        ( trap '' INT TERM HUP; if fsfreeze -f "${MOUNTPOINT}" 2>/dev/null; then fsfreeze -u "${MOUNTPOINT}"; fi ) || \
+            die "Cannot thaw ${MOUNTPOINT}: fsfreeze -u ${MOUNTPOINT}"
+    fi
 }
 
 # checkpoint_reached — Check if a phase is already completed

@@ -208,11 +208,11 @@ disk_get_partition_used_mib() {
         btrfs)
             local tmpdir
             tmpdir=$(mktemp -d) || { echo 0; return 0; }
-            if mount -o ro "${part}" "${tmpdir}" 2>/dev/null; then
+            if mount_untouched "${part}" btrfs "${tmpdir}"; then
                 local used_bytes
                 used_bytes=$(btrfs filesystem usage -b "${tmpdir}" 2>/dev/null \
                     | sed -n 's/^[[:space:]]*Used:[[:space:]]*//p' | head -1) || true
-                umount "${tmpdir}" 2>/dev/null || true
+                release_untouched "${tmpdir}" || true
                 rmdir "${tmpdir}" 2>/dev/null || true
                 if [[ -n "${used_bytes}" ]]; then
                     echo $(( used_bytes / 1024 / 1024 ))
