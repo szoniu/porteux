@@ -69,6 +69,8 @@ printf '#!/bin/sh\ncase "$*" in "-U root-uuid") echo /dev/sdq7 ;; "-U ESP-UUID")
 _own() { printf '%s\n' "$@" > "${T}/mounts"; sed "s|/sbin/|${T}/mnt/bin/|g; s|/proc/mounts|${T}/mounts|; s|dir=/mnt/|dir=${T}/own/|" "${C}/usr/local/sbin/porteux-own-disks" > "${T}/script"; grep '=/mnt/' "${T}/script" && return 1; sh "${T}/script" | sed "s|${T}/own|/mnt|" | paste -sd'|'; }
 assert_eq "its own partitions go where they always are" "mount /dev/sdq7 /mnt/sdq7|mount /dev/sdq1 /mnt/sdq1" "$(_own "/dev/sdq7 /mnt/live/mnt/sdq7 ext4 rw 0 0")"
 assert_eq "…when they are not there already" "" "$(_own "/dev/sdq7 ${T}/own/sdq7 ext4 rw 0 0" "/dev/sdq1 ${T}/own/sdq1 vfat rw 0 0")"
+rm -rf "${T:?}/own/sdq7"; ln -s "${T}/disk" "${T}/own/sdq7"
+assert_eq "…nor where PorteuX has put a link by itself" "mount /dev/sdq1 /mnt/sdq1" "$(_own "/dev/sdq7 /mnt/live/mnt/sdq7 ext4 rw 0 0")"
 assert_eq "…before the swap file, which looks for its own" "porteux-own-disks porteux-swapfile" "$(grep -o 'porteux-own-disks$\|porteux-swapfile$' "${C}/etc/rc.d/rc.local" | paste -sd' ' -)"
 
 echo ""

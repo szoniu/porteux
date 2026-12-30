@@ -70,6 +70,8 @@ system_set_own_disks() {
 for uuid in ${uuids}; do
     dev=\$(/sbin/blkid -U "\$uuid") || continue
     dir=/mnt/\${dev##*/}
+    # PorteuX links the partition it runs from there by itself
+    [ -L "\$dir" ] && continue
     awk -v d="\$dev" -v m="\$dir" '\$1 == d && \$2 == m { found = 1 } END { exit !found }' /proc/mounts && continue
     mkdir -p "\$dir" && /sbin/mount "\$dev" "\$dir"
 done
