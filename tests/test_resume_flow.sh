@@ -93,6 +93,21 @@ assert_eq "UEFI and 3.0: goes on" "WENT-ON" "$(_before true true https://example
 assert_eq "no network, nothing downloaded yet: stop" "Network connectivity required" "$(_before true false https://example.org/porteux-3.0-x.iso "disks")"
 assert_eq "…everything is on the disk already: goes on" "WENT-ON" "$(_before true false https://example.org/porteux-3.0-x.iso "disks iso_extract optional_modules")"
 
+echo "=== The clock ==="
+# _clock <what the program does> [the only program there is] — in --non-interactive, where try ends the installation
+_clock() {
+    local tool="${2:-ntpdate}"
+    mkdir -p "${T}/clock-bin"; : > "${T}/clock"
+    printf '#!/bin/sh\necho "%s:$(printf " [%%s]" "$@")" >> "%s"\n%s\n' "${tool}" "${T}/clock" "$1" > "${T}/clock-bin/${tool}"; chmod +x "${T}/clock-bin/${tool}"
+    _installer "is_root() { :; }; ensure_dns() { :; }; has_network() { :; }; is_efi() { :; }; check_dependencies() { :; }; pgrep() { return 1; }
+        command() { [[ \"\$1\" == -v && \" ntpdate sntp chronyd ntpd \" == *\" \$2 \"* ]] || { builtin command \"\$@\"; return; }; [[ \"\$2\" == '${tool}' ]]; }
+        PATH='${T}/clock-bin':\"\${PATH}\"; CLOCK_TIMEOUT=1; NON_INTERACTIVE=1 DESKTOP_VARIANT=lxqt ISO_URL=https://e.pl/porteux-3.0-x.iso; preflight_checks; echo WENT-ON" > "${T}/clock-said" 2>&1 || true
+    echo "$(cat "${T}/clock") $(grep -o 'WENT-ON\|could not be set' "${T}/clock-said" | paste -sd' ' - || true)"
+}
+assert_eq "set, not from port 123, which many networks block" "ntpdate: [-u] [pool.ntp.org] WENT-ON" "$(_clock true)"
+assert_eq "it cannot be set: said, but no reason to stop" "ntpdate: [-u] [pool.ntp.org] could not be set WENT-ON" "$(_clock false)"
+assert_eq "chrony waits for its server for ever: not here" "chronyd: [-q] [pool pool.ntp.org iburst] could not be set WENT-ON" "$(_clock "exec sleep 5" chronyd)"
+
 echo "=== What main does with the result of the scan ==="
 # _main <code of the scan> <found partition> [more stubs] — the real main in resume
 # mode. The disk was /dev/sda when the config was written and it is /dev/sdb now.

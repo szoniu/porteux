@@ -282,23 +282,7 @@ preflight_checks() {
         check_dependencies
     fi
 
-    # Sync clock
-    if [[ "${DRY_RUN}" != "1" ]]; then
-        if pgrep -x chronyd &>/dev/null || pgrep -x ntpd &>/dev/null; then
-            einfo "NTP daemon already running, clock should be synced"
-        elif command -v ntpdate &>/dev/null; then
-            try "Syncing system clock" ntpdate pool.ntp.org || true
-        elif command -v sntp &>/dev/null; then
-            try "Syncing system clock" sntp -sS pool.ntp.org || true
-        elif command -v chronyd &>/dev/null; then
-            try "Syncing system clock" chronyd -q 'pool pool.ntp.org iburst' || true
-        elif command -v ntpd &>/dev/null; then
-            try "Syncing system clock" ntpd -gq || true
-        else
-            ewarn "No time-sync tool found — a wrong clock can break HTTPS/cert checks"
-            ewarn "when resolving/downloading the ISO. Set it manually if needed: date -s ..."
-        fi
-    fi
+    if [[ "${DRY_RUN}" != "1" ]]; then sync_clock; fi
 
     # Only the wizard asks for the ISO. A config without it used to be found out
     # after the disk had been partitioned.
