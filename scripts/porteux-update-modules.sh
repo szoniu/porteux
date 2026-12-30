@@ -333,6 +333,14 @@ _mounted_at() {
     done < "${PROC_MOUNTS:-/proc/mounts}"
 }
 
+# _release_sum <json of the release> <url> — sha256 of that file; nothing when none is given
+# The digest of a file stands before its address, one per line or all in one.
+_release_sum() {
+    { grep -oE '"(digest|browser_download_url)": *("[^"]*"|null)' <<< "$1" || true; } \
+        | awk -v url="\"$2\"" '/^"digest"/ { sum=$0 } /^"browser/ { if (index($0, url)) { print sum; exit }; sum="" }' \
+        | sed -n 's/.*"sha256:\([0-9a-f]\{64\}\)"$/\1/p'
+}
+
 # _copy_kernel <from> <to> — kernel, initrd and microcode; never the boot settings
 _copy_kernel() {
     local f
@@ -407,6 +415,7 @@ EOF
     fi
 
     # ---- obtain the ISO --------------------------------------------------------
+    local downloaded=""
     if [[ -n "${ISO_SRC}" && -d "${ISO_SRC}" ]]; then
         _iso_mnt="${ISO_SRC}"                         # already-mounted ISO tree
         echo "Using mounted ISO tree: ${_iso_mnt}"
@@ -427,6 +436,16 @@ EOF
             curl -fSL -C - --connect-timeout 10 --max-time 3600 \
                 --retry 5 --retry-delay 5 --retry-all-errors \
                 --progress-bar -o "${iso_file}" "${url}"
+            downloaded="${iso_file}"
+            local sum
+            sum="$(_release_sum "${json}" "${url}")"
+            if [[ -z "${sum}" ]]; then
+                echo "NOTE: the release gives no checksum for this file, so it is not verified."
+            elif [[ "$(sha256sum "${iso_file}" | cut -d' ' -f1)" != "${sum}" ]]; then
+                rm -f "${iso_file}"
+                echo "ERR: the downloaded ISO is damaged (its checksum does not fit) and was removed. Nothing has been changed. Run this again." >&2
+                exit 1
+            fi
         fi
         [[ -f "${iso_file}" ]] || { echo "ERR: ISO not found: ${iso_file}" >&2; exit 1; }
         _iso_mnt="$(mktemp -d)"; _iso_mounted=1
@@ -614,6 +633,8 @@ EOF
     sync
     trap - ERR
     _ub_cleanup
+    # What was fetched here is not needed any more; a file given with --iso is not ours
+    if [[ -n "${downloaded}" ]]; then rm -f "${downloaded}"; fi
 
     cat <<EOF
 

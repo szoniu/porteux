@@ -225,6 +225,8 @@ Helper (tryb opcjonalny):
 - usuwa starszą wersję dopiero po udanym pobraniu nowej,
 - respektuje `MODULES_DIR=/inna/sciezka` (lub `--modules-dir`), jeśli trzymasz moduły gdzie indziej.
 
+> Moduły są zawsze z **najnowszego** wydania. Na starszej bazie najpierw zrób `--upgrade-base`, potem `--download`.
+>
 > `--download` podbija **tylko moduły opcjonalne**. Bazy (`000`–`003`) tu nie zobaczysz — nie jest publikowana jako asset. Do zmiany wersji systemu służy `--upgrade-base` poniżej.
 
 ### Pełna aktualizacja wersji — np. 2.7 → 2.8 (`--upgrade-base`)
@@ -237,7 +239,7 @@ sudo porteux-update-modules --upgrade-base --iso /mnt/usb  # użyj już zamontow
 ```
 
 Co robi:
-- wykrywa Twój wariant pulpitu z modułu `003-<pulpit>` w `/porteux/base` i bierze pasujące ISO (kde/xfce/lxqt/…),
+- wykrywa Twój wariant pulpitu z modułu `003-<pulpit>` w `/porteux/base` i bierze pasujące ISO (kde/xfce/lxqt/…), sprawdza jego sumę, a po udanej podmianie kasuje plik,
 - podmienia `000`–`003` + `vmlinuz`/`initrd` i mikrokod (+ `EFI/BOOT`), **zostawia `/porteux/changes` (Twoje dane), `/porteux/modules` i `/porteux/optional`**, zachowuje Twój `porteux.cfg` (czyli `DEFAULT`, `changes=`, `login=`),
 - backup starej bazy i plików bootowych → `/porteux/.upgrade-backup-<data>`, a na końcu wypisuje gotowe polecenia **rollbacku** (drukowane także wtedy, gdy upgrade przerwie się w połowie).
 

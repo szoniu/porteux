@@ -146,6 +146,23 @@ assert_eq "no kernel anywhere: a new base alone would not start" "1 ${OLD_BASE}"
 _system 3 3; mv "${T}/iso/boot/porteux/initrd.zst" "${T}/iso/boot/porteux/initrd.new"
 assert_eq "an initrd of another name: the boot config would go on loading the old one" "1 ${OLD_BASE} ${OLD}" "$(_nothing)"
 
+echo "=== The ISO from the release ==="
+# _from_net <sha256 in the list of files, or null> — without --iso; the file comes from a curl stub, and what
+# "mount" gives is the tree of the ISO
+_from_net() {
+    _system 3 3; echo "an iso" > "${T}/new.iso"
+    printf '[{"name":"porteux-9-current-lxqt-1-x86_64.iso","digest":%s,"browser_download_url":"https://e.pl/v9/porteux-9-current-lxqt-1-x86_64.iso"}]' "$1" > "${T}/json"
+    printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" != -o ] || exec cp "%s/new.iso" "$2"; shift; done\ncat "%s/json"\n' "${T}" "${T}" > "${B}/curl"
+    # The directory it is to be mounted on becomes a link to the tree
+    printf '#!/bin/sh\nfor last; do :; done\nrmdir "$last" && ln -s "%s/iso" "$last"\n' "${T}" > "${B}/mount"; printf '#!/bin/sh\nrm "$1"\n' > "${B}/umount"; chmod +x "${B}"/{curl,mount,umount}
+    local rc=0
+    PATH="${B}:${PATH}" MNT_DIR="${M}" PROC_MOUNTS="${T}/mounts" EFI_DIR="${T}/efi" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --upgrade-base --base-dir "${M}/zz2/porteux/base" > "${T}/out" 2>&1 || rc=$?
+    rm "${B}"/{curl,mount,umount}; echo "${rc} $(find "${M}/zz2/tmp" -name '*.iso' | wc -l | tr -d ' ')"
+}
+assert_eq "its checksum fits: installed, and the file is not left on the disk" "0 0 ${NEW_BASE}" "$(_from_net "\"sha256:$(echo "an iso" | sha256sum | cut -d' ' -f1)\"") $(_base)"
+assert_eq "it does not: nothing is changed, and the next run downloads it anew" "1 0 ${OLD_BASE} ${OLD}" "$(_from_net "\"sha256:$(printf '%064d' 1)\"") $(_base) $(_state "${M}/zz1" boot/porteux)"
+assert_eq "none is given: goes on" "0 0" "$(_from_net null)"
+
 echo "=== Interrupted in the middle ==="
 _system 3 3; printf '#!/bin/sh\ncase "$*" in *iso/boot/porteux/vmlinuz*zz1*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cp)" > "${B}/cp"; chmod +x "${B}/cp"
 assert_eq "the ESP cannot be written: it stops" 1 "$(_upgrade)"
