@@ -233,6 +233,24 @@ assert_eq "dual-boot, then the whole disk: nothing left over" "rc=0" \
     "$(_wizard /dev/dysk dual-boot existing /dev/dysk2 ERASE /dev/dysk auto ERASE)"
 
 # ---------------------------------------------------------------------------
+echo "=== Shrinking btrfs: the name of the partition is an argument, not a command ==="
+_shrink_btrfs() {
+    (
+        local dir="${TEST_TMPDIR}/shrink" cmd; mkdir -p "${dir}"; : > "${dir}/done"
+        for cmd in mkdir mount umount btrfs; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${cmd}" "${dir}/done" > "${dir}/${cmd}"; done
+        chmod +x "${dir}"/{mkdir,mount,umount,btrfs}
+        DISK_ACTIONS=() DISK_STDIN=() TARGET_DISK=/dev/dysk SHRINK_PARTITION="$1" SHRINK_PARTITION_FSTYPE=btrfs SHRINK_NEW_SIZE_MIB=100
+        disk_plan_shrink >/dev/null 2>&1
+        PATH="${dir}:${PATH}" bash -c "${DISK_ACTIONS[0]##*|||}"
+        paste -sd'|' "${dir}/done"
+    )
+}
+assert_eq "mounted, resized, unmounted" \
+    "mkdir -p /mnt/porteux-shrink-tmp|mount /dev/dysk3 /mnt/porteux-shrink-tmp|btrfs filesystem resize 100M /mnt/porteux-shrink-tmp|umount /mnt/porteux-shrink-tmp" \
+    "$(_shrink_btrfs /dev/dysk3)"
+assert_eq "a command in the name does not run" "0" "$(_shrink_btrfs "/dev/dysk3; touch ${TEST_TMPDIR}/ran; echo 3" >/dev/null 2>&1; find "${TEST_TMPDIR}" -name ran | wc -l)"
+
+# ---------------------------------------------------------------------------
 echo "=== Disks phase: the root partition is never a guess ==="
 
 # A fresh install next to another Linux on ext4

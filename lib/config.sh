@@ -78,13 +78,14 @@ _config_plain_lines() {
 # included. The login, the locale and the keymap are written without quotes into
 # scripts that root runs in the installed system (rc.porteux-setup, lang.sh, rc.keymap),
 # and the login and the panel settings go on the kernel command line, where a space
-# starts another parameter: one plain word. A hash goes to chpasswd as 'user:hash', where
+# starts another parameter: one plain word. Devices and the address of the ISO end up in
+# commands, where "-" at the start would be an option. A hash goes to chpasswd as 'user:hash', where
 # a second line would set the password of root. Everything else: nothing a shell would
 # act on. Free text (names of devices) never gets into such a place.
 _config_values_fit() (
     bad=0
     # shellcheck disable=SC1090  # assignments of plain text only, and in a subshell
-    source "$1"
+    source "$1" || exit 1
     LC_ALL=C    # A-Z are those 26 letters
     while IFS='=' read -r name _; do
         value="${!name}"
@@ -95,8 +96,17 @@ _config_values_fit() (
             *_PASSWORD_HASH)
                 if [[ "${value}" =~ ^[]A-Za-z0-9./\$=,\!*_[-]*$ ]]; then continue; fi
                 eerror "${name} has to be a password hash" ;;
+            TARGET_DISK|*_PARTITION)
+                if [[ "${value}" =~ ^(/dev/[A-Za-z0-9_./:+@=-]+)?$ ]]; then continue; fi
+                eerror "${name} has to be a device in /dev" ;;
+            ISO_URL)
+                if [[ "${value}" =~ ^([a-z]+://[^\ \$\`\"\\\'[:cntrl:]]+)?$ ]]; then continue; fi
+                eerror "${name} has to be an address: https://..." ;;
+            TIMEZONE)
+                if [[ "${value}" =~ ^([A-Za-z][A-Za-z0-9_+/-]*)?$ ]]; then continue; fi
+                eerror "${name} has to be a time zone, like Europe/Warsaw" ;;
             USERNAME|LOCALE|KEYMAP|UMPC_PANEL_ORIENTATION|UMPC_VIDEO_CONNECTOR|UMPC_FBCON_ROTATE)
-                if [[ "${value}" =~ ^[A-Za-z0-9_.@-]*$ ]]; then continue; fi
+                if [[ "${value}" =~ ^([A-Za-z0-9_][A-Za-z0-9_.@-]*)?$ ]]; then continue; fi
                 eerror "${name} has to be one plain word" ;;
             DETECTED_OSES_SERIALIZED|*_DEVICE_NAME|*_MODEL|UMPC_VENDOR)
                 continue ;;
@@ -114,6 +124,10 @@ config_load() {
 
     if [[ ! -f "${file}" ]]; then
         eerror "Configuration file not found: ${file}"
+        return 1
+    fi
+    if [[ ! -r "${file}" ]]; then
+        eerror "Configuration file cannot be read: ${file}"
         return 1
     fi
 

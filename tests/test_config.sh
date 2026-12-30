@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test_config.sh — Test config save/load round-trip
-set -euo pipefail
+set -Eeuo pipefail
+shopt -s inherit_errexit   # as in install.sh
 
 export _PORTEUX_INSTALLER=1
 export DRY_RUN=1
@@ -121,6 +122,9 @@ for line in "SWAP_SIZE_MIB='a[\$(touch ${RAN})]'" "SHRINK_NEW_SIZE_MIB='1+1'" "P
             "LOCALE=\$'C\\ntouch ${RAN}'" "TIMEZONE='\`touch ${RAN}\`'" "USERNAME='jan; touch ${RAN}'" "USERNAME='jan kowalski'" \
             "USERNAME='jan init=/bin/sh'" "USER_GROUPS='wheel\"; touch ${RAN}; \"'" \
             "USER_PASSWORD_HASH=\$'\$6\$a\$b\\nroot:\$6\$c\$d'" "ROOT_PASSWORD_HASH='a:b'" "ROOT_PASSWORD_HASH=\$'x\\'; touch ${RAN} #'" \
+            "SHRINK_PARTITION='/dev/sda2; touch ${RAN}'" "SHRINK_PARTITION='/dev/sda2&touch'" "TARGET_DISK='/dev/sda|touch'" "ROOT_PARTITION='sda2'" \
+            "ESP_PARTITION='/dev/sda1 /dev/sda2'" "SWAP_PARTITION='-a'" \
+            "ISO_URL='-K/tmp/x'" "ISO_URL='https://e.pl/a b.iso'" "USERNAME='-r'" "TIMEZONE='../../../etc/shadow'" "TIMEZONE='/etc/shadow'" \
             "UMPC_PANEL_ORIENTATION='right_side_up init=/bin/sh'" "UMPC_FBCON_ROTATE='1 single'" "UMPC_VIDEO_CONNECTOR='x\";touch ${RAN};\"'"; do
     assert_eq "refused, though it is only text: $(printf '%q' "${line//${RAN}/F}")" "1 quiet before de" "$(_loads "${line}")"
 done
@@ -138,11 +142,17 @@ assert_eq "groups with spaces, as typed in the wizard" "wheel, audio" "$(_value 
 assert_eq "a locale with a modifier" "sr_RS.UTF-8@latin" "$(_value LOCALE "LOCALE='sr_RS.UTF-8@latin'")"
 assert_eq "a time zone with a sign" "Etc/GMT+1" "$(_value TIMEZONE "TIMEZONE='Etc/GMT+1'")"
 assert_eq "an address with parameters" "https://e.pl/a.iso?x=1&y=%20" "$(_value ISO_URL "ISO_URL='https://e.pl/a.iso?x=1&y=%20'")"
+assert_eq "a partition by its label" "/dev/disk/by-id/ata-X_1:2+3-part2" "$(_value ROOT_PARTITION "ROOT_PARTITION='/dev/disk/by-id/ata-X_1:2+3-part2'")"
 assert_eq "a name of a device can be anything" "\$(touch x) \`y\`" "$(_value GPU_DEVICE_NAME "GPU_DEVICE_NAME='\$(touch x) \`y\`'")"
 for f in "${SCRIPT_DIR}"/presets/*; do
     rc=0; ( config_load "${f}" ) >/dev/null 2>&1 || rc=$?
     assert_eq "the example $(basename "${f}")" 0 "${rc}"
 done
+
+if [[ ${EUID} -ne 0 ]]; then
+    printf '%s\n' "KEYMAP='pl'" > "${T}/closed"; chmod 000 "${T}/closed"
+    assert_eq "a file that cannot be read is not a success" 1 "$(rc=0; config_load "${T}/closed" >/dev/null 2>&1 || rc=$?; echo "${rc}")"
+fi
 
 echo "=== Whatever config_save writes comes back ==="
 for value in "it's" 'a"b' 'back\slash' $'two\nlines\ttab' $'\e[2J' 'żółć $HOME `x`' "'" "\\'" ' '; do
