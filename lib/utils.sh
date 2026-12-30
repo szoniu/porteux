@@ -136,6 +136,7 @@ check_dependencies() {
         umount
         blkid
         lsblk
+        stat
         curl
         tar
         sha256sum

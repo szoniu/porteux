@@ -2,37 +2,14 @@
 # persistence_config.sh — PorteuX persistence mode selection
 source "${LIB_DIR}/protection.sh"
 
-# _root_size_mib — How large the data partition is, or is going to be; 0 when that is not known
-_root_size_mib() {
-    local size
-    if [[ -n "${ROOT_PARTITION:-}" ]]; then
-        disk_get_partition_size_mib "${ROOT_PARTITION}"
-    elif [[ "${PARTITION_SCHEME:-auto}" == "auto" ]]; then
-        size=$(disk_get_partition_size_mib "${TARGET_DISK:-}")
-        size=$(( size - ESP_SIZE_MIB ))
-        if [[ "${SWAP_TYPE:-}" == "partition" ]]; then size=$(( size - ${SWAP_SIZE_MIB:-0} )); fi
-        echo "$(( size > 0 ? size : 0 ))"
-    elif [[ -n "${SHRINK_PARTITION:-}" ]]; then
-        size=$(disk_get_partition_size_mib "${SHRINK_PARTITION}")
-        size=$(( size - ${SHRINK_NEW_SIZE_MIB:-0} ))
-        echo "$(( size > 0 ? size : 0 ))"
-    else
-        disk_get_free_space_mib "${TARGET_DISK:-}"
-    fi
-}
-
 # _ask_changes_file_size — How large the file is that holds the changes on FAT32
 _ask_changes_file_size() {
-    local part max size
-    part=$(_root_size_mib)
+    local part max size problem
+    problem=$(changes_file_problem)
+    if [[ -n "${problem}" ]]; then dialog_msgbox "FAT32 Cannot Be Used Here" "${problem}" || true; return 1; fi
     # Not known: the phase that makes the file looks at the real partition once more
-    if [[ ! "${part}" =~ ^[1-9][0-9]*$ ]]; then part=8192; fi
-    max=$(changes_file_limit "${part}")
-    if (( max < CHANGES_FILE_MIN_MIB )); then
-        dialog_msgbox "Partition Too Small" \
-            "With FAT32 PorteuX needs a partition of at least $(( CHANGES_FILE_MIN_MIB + CHANGES_FILE_RESERVE_MIB )) MiB,\nand this one has ${part} MiB. Go back and choose another disk,\nor another filesystem." || true
-        return 1
-    fi
+    part=$(root_size_mib)
+    max=$(changes_file_limit "${part:=8192}")
     size="${PERSISTENCE_SIZE_MIB:-}"
     if ! changes_file_size_ok "${size}" "${max}"; then size=$(changes_file_default "${part}"); fi
     while true; do

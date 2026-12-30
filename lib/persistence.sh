@@ -45,9 +45,37 @@ changes_file_size_ok() {
     [[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 >= CHANGES_FILE_MIN_MIB && $1 <= $2 ))
 }
 
+# changes_file_reserve — MiB that have to stay free next to the file
+changes_file_reserve() {
+    if [[ "${NVIDIA_MODULE:-no}" == "yes" ]]; then echo $(( CHANGES_FILE_RESERVE_MIB + CHANGES_FILE_NVIDIA_MIB )); else echo "${CHANGES_FILE_RESERVE_MIB}"; fi
+}
+
+# root_size_mib — How large the data partition is, or is going to be. Nothing: not known.
+root_size_mib() {
+    local size
+    if [[ "${PARTITION_SCHEME:-auto}" == "auto" && "${_KEEP_DISK:-0}" != "1" ]] && ! resuming_in_wizard; then
+        # The whole disk is divided anew, whatever ROOT_PARTITION says from the last time
+        size=$(disk_get_partition_size_mib "${TARGET_DISK:-}")
+        if (( size == 0 )); then return 0; fi
+        size=$(( size - ESP_SIZE_MIB ))
+        if [[ "${SWAP_TYPE:-}" == "partition" ]]; then size=$(( size - ${SWAP_SIZE_MIB:-${SWAP_DEFAULT_SIZE_MIB}} )); fi
+        echo "$(( size > 0 ? size : 0 ))"
+        return 0
+    fi
+    if [[ -n "${ROOT_PARTITION:-}" ]]; then
+        size=$(disk_get_partition_size_mib "${ROOT_PARTITION}")
+    elif [[ -n "${SHRINK_PARTITION:-}" ]]; then
+        size=$(disk_get_partition_size_mib "${SHRINK_PARTITION}")
+        size=$(( size - ${SHRINK_NEW_SIZE_MIB:-0} ))
+    else
+        size=$(disk_get_free_space_mib "${TARGET_DISK:-}")
+    fi
+    if (( size > 0 )); then echo "${size}"; fi
+}
+
 # changes_file_limit <MiB of the partition> — The largest file that leaves room for the system
 changes_file_limit() {
-    local max=$(( $1 - CHANGES_FILE_RESERVE_MIB ))
+    local max=$(( $1 - $(changes_file_reserve) ))
     if (( max > CHANGES_FILE_MAX_MIB )); then max=${CHANGES_FILE_MAX_MIB}; fi
     echo "${max}"
 }
@@ -62,11 +90,21 @@ changes_file_default() {
     echo "${size}"
 }
 
-# changes_file_problem — Why PorteuX would not start from the file. Nothing: it would.
-# Asked before the disk is touched, so by the name of the ISO.
+# _changes_file_too_small <MiB of the partition> — What to say when the file does not fit
+_changes_file_too_small() {
+    echo "With FAT32 PorteuX needs a data partition of at least $(( CHANGES_FILE_MIN_MIB + $(changes_file_reserve) )) MiB, and this one has $1 MiB. Take a larger one, or another filesystem than FAT32."
+}
+
+# changes_file_problem — Why there could be no file for the changes, or PorteuX would not
+# start from it. Nothing: all is well. Asked before the disk is touched, so by the name of the
+# ISO and the size that the partition is going to have.
 changes_file_problem() {
     [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" ]] || return 0
-    if [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-[0-2]\. ]] && ! command -v mkfs.xfs >/dev/null; then
+    local part
+    part=$(root_size_mib)
+    if [[ -n "${part}" ]] && (( $(changes_file_limit "${part}") < CHANGES_FILE_MIN_MIB )); then
+        _changes_file_too_small "${part}"
+    elif [[ "$(basename "${ISO_URL:-}")" =~ ^porteux-[0-2]\. ]] && ! command -v mkfs.xfs >/dev/null; then
         echo "On FAT32 PorteuX 2.x needs its changes in an xfs, and this live system has no mkfs.xfs. Install xfsprogs, take an ISO of PorteuX 3.0, or another filesystem than FAT32."
     fi
 }
@@ -86,26 +124,28 @@ _changes_file_fstype() {
 # need not know about it. FAT32 knows no holes in a file, so all of it is written, zeros
 # included.
 _make_changes_file() {
-    local target="$1" part size max cp_name fstype
+    local target="$1" part size wanted max fstype
     local file="${target}/${PORTEUX_CHANGES_FILE}" dir="${target}/${PORTEUX_CHANGES_DIR}"
 
     part=$(df -Pm "${target}" 2>/dev/null | awk 'NR == 2 { print $2 }') || part=""
     [[ "${part}" =~ ^[0-9]+$ ]] || die "The size of ${ROOT_PARTITION:-the partition} cannot be read, so the file for the changes was not made"
     max=$(changes_file_limit "${part}")
     if (( max < CHANGES_FILE_MIN_MIB )); then
-        die "${ROOT_PARTITION:-The partition} has ${part} MiB. With FAT32 PorteuX needs at least $(( CHANGES_FILE_MIN_MIB + CHANGES_FILE_RESERVE_MIB )) MiB. Take a larger partition or another filesystem."
+        die "$(_changes_file_too_small "${part}")"
     fi
-    size="${PERSISTENCE_SIZE_MIB:-$(changes_file_default "${part}")}"
-    if ! changes_file_size_ok "${size}" "${max}"; then
-        ewarn "The file for the changes gets ${max} MiB, not ${size}: ${ROOT_PARTITION:-the partition} has ${part} MiB, and the system needs room as well"
-        size="${max}"
+    wanted="${PERSISTENCE_SIZE_MIB:-}"
+    if [[ ! "${wanted}" =~ ^[1-9][0-9]{0,6}$ ]]; then wanted=$(changes_file_default "${part}"); fi
+    size="${wanted}"
+    if (( size < CHANGES_FILE_MIN_MIB )); then size=${CHANGES_FILE_MIN_MIB}; fi
+    if (( size > max )); then size=${max}; fi
+    if [[ "${size}" != "${wanted}" ]]; then
+        ewarn "The file for the changes gets ${size} MiB, not ${wanted}: on ${ROOT_PARTITION:-this partition} it can have from ${CHANGES_FILE_MIN_MIB} to ${max}"
     fi
 
-    # One from an interrupted run may be only half there. What later phases have written
-    # into it goes with it, so they run again.
+    # One from an interrupted run may be only half there. The phases that have written into
+    # it run again, see _validate_and_clean_checkpoints.
     if mountpoint -q "${dir}" 2>/dev/null; then umount "${dir}" || die "${dir} is in use and cannot be unmounted"; fi
     rm -f "${file}"
-    for cp_name in optional_modules system_config users umpc_quirks; do rm -f "${CHECKPOINT_DIR}/${cp_name}"; done
 
     dialog_infobox "Installing" "Writing the file for the changes, ${size} MiB.\n\nOn a slow USB stick this takes several minutes." || true
     try "Creating the file for the changes (${size} MiB)" dd if=/dev/zero of="${file}" bs=1M count="${size}" conv=fsync

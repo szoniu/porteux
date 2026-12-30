@@ -131,7 +131,7 @@ PorteuX używa AUFS (Another Union File System) do nakładania warstw:
 | **Immutable** | `baseonly norootcopy` | Świeży system po każdym restarcie (etykiety `fresh` / `text-fresh`) |
 | **Copy to RAM** | `copy2ram` | Cała baza kopiowana do RAM. **To NIE jest tryb persystencji** — trzeba go łączyć z `changes=`, inaczej sesja wstaje bez Twojej warstwy |
 
-> **Warstwa `changes` to cała Twoja konfiguracja.** Konta i hasła (skrypt first-boot), hostname, locale, `sudoers`/polkit dla `wheel`, autologin i helper `porteux-update-modules` leżą w `/porteux/changes`. Etykieta bootowa **bez** `changes=` startuje system, w którym nic z tego nie istnieje — root wraca do fabrycznego `toor`, a helper „nie istnieje". Instalator wpisuje dlatego `changes=` do **każdej** etykiety poza `fresh`/`text-fresh`. Instalacja zrobiona wcześniejszą wersją instalatora ma go tylko na etykiecie domyślnej — naprawia to `porteux-update-modules --fix-persistence`.
+> **Warstwa `changes` to cała Twoja konfiguracja.** Konta i hasła (skrypt first-boot), hostname, locale, `sudoers`/polkit dla `wheel`, autologin i helper `porteux-update-modules` leżą w `/porteux/changes` (na FAT32 w pliku `/porteux/changes.dat`). Etykieta bootowa **bez** `changes=` startuje system, w którym nic z tego nie istnieje — root wraca do fabrycznego `toor`, a helper „nie istnieje". Instalator wpisuje dlatego `changes=` do **każdej** etykiety poza `fresh`/`text-fresh`. Instalacja zrobiona wcześniejszą wersją instalatora ma go tylko na etykiecie domyślnej — naprawia to `porteux-update-modules --fix-persistence`.
 
 ## FAT32: kiedy warto, a kiedy lepiej ext4
 
@@ -149,11 +149,11 @@ W `changes.dat` muszą się zmieścić ustawienia, doinstalowane programy i cał
 
 **Gdy plik się zapełni,** programy zgłaszają brak miejsca, ale system nadal się uruchamia, a po skasowaniu czegoś wszystko wraca do normy. Ile zostało: `df -h /mnt/live/memory/changes`.
 
-**Powiększenie pliku** (do 4095 MiB) robisz z innego systemu live, gdy PorteuX nie działa z tego pendrive'a:
+**Powiększenie pliku** (PorteuX 3.0) robisz z innego systemu live, gdy PorteuX nie działa z tego pendrive'a. `+1000M` to tyle ile dokładasz, a całość nie może przekroczyć 4095 MiB. Plus jest ważny: bez niego podajesz nowy rozmiar, a mniejszy od obecnego obcina plik i niszczy dane.
 
 ```bash
 cd /mnt/<partycja>/porteux
-truncate -s 3000M changes.dat
+truncate -s +1000M changes.dat
 e2fsck -f changes.dat
 resize2fs changes.dat
 ```

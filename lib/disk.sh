@@ -685,12 +685,18 @@ _keep_mounts_here() {
 # 1000 and open to all: so would be the config with the password hashes, and cp -a of the
 # checkpoints fails there.
 _prepare_fat_root() {
-    local mnt
-    while mnt=$(findmnt -nro TARGET -S "${ROOT_PARTITION}" 2>/dev/null | tail -1) && [[ -n "${mnt}" ]]; do
-        printf -v mnt '%b' "${mnt}"    # a space is written as \x20
+    local dev mnt
+    local -a mounts=()
+    # Not by findmnt, which a small live system may not have: "not found" would be "not mounted"
+    while read -r dev mnt _; do
+        [[ "${dev}" == /dev/* ]] && same_device "${dev}" "${ROOT_PARTITION}" || continue
+        printf -v mnt '%b' "${mnt//\\/\\0}"    # a space is written as \040
+        mounts=("${mnt}" "${mounts[@]+"${mounts[@]}"}")
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    for mnt in "${mounts[@]+"${mounts[@]}"}"; do
         if umount "${mnt}" 2>/dev/null; then continue; fi
         require_disk_not_live "$(whole_disk_of "${ROOT_PARTITION}")"
-        die "${ROOT_PARTITION} is in use at ${mnt} and cannot be unmounted. Close what uses it, then run ./install.sh --resume"
+        die "${ROOT_PARTITION} is in use at ${mnt} and cannot be unmounted. Close what uses it, then run the installer again."
     done
     # There is no journal: after a power cut in the middle of writing the kernel finds an
     # error sooner or later and turns the partition read-only. It is our own unfinished
@@ -735,7 +741,8 @@ mount_filesystems() {
             vfat|fat32) _prepare_fat_root; opts=(-o umask=077) ;;
         esac
         try "Mounting root filesystem" mount "${opts[@]}" "${ROOT_PARTITION}" "${MOUNTPOINT}"
-        # What fsck.fat has saved of files cut off by a power cut
+        # What fsck.fat has saved of files cut off by a power cut. Ours: the partition was
+        # empty when this installation began, see _refuse_used_root for the manual scheme.
         if [[ ${#opts[@]} -gt 0 && "${_KEEP_DISK:-0}" == "1" ]]; then rm -f "${MOUNTPOINT}"/FSCK[0-9][0-9][0-9][0-9].REC; fi
         _keep_mounts_here
     fi
@@ -779,7 +786,9 @@ unmount_filesystems() {
     # partition it lies on, and "unmounted" has to mean that everything is written
     local mnt
     for mnt in "${mounts[@]}"; do
-        umount "${mnt}" 2>/dev/null || umount -l "${mnt}" 2>/dev/null || true
+        if umount "${mnt}" 2>/dev/null; then continue; fi
+        ewarn "${mnt} is still in use, so it is only detached: wait for the disk before it is taken out"
+        umount -l "${mnt}" 2>/dev/null || true
     done
 
     _TARGET_MOUNTED=0

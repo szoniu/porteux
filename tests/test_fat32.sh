@@ -61,6 +61,10 @@ assert_eq "…and marked inside" "1" "$(grep -c 'Mode: changes' "${C}/.persisten
 # aufs in the kernel of 2.9 refuses the top directory of an ext4, and the file is mounted by that
 _reset; rm -r "${MOUNTPOINT}/boot/porteux"; mkdir "${MOUNTPOINT}/boot/syslinux"; _setup PERSISTENCE_SIZE_MIB=1024
 assert_eq "PorteuX 2.x: xfs, it does not start from an ext4 in a file" "mkfs.xfs porteux/changes.dat|mount -t xfs -o loop ${MOUNTPOINT}/porteux/changes.dat ${C}" "$(tail -n +2 "${T}/did" | paste -sd'|')"
+_small() { ( for v in "$@"; do export "${v?}"; done; PARTITION_SCHEME=auto; unset ROOT_PARTITION; lsblk() { echo $(( DISK_MIB * 1048576 )); }; ISO_URL=https://e.pl/porteux-3.0-x.iso; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ); }
+assert_eq "a disk too small for it: said before it is erased, --install and a preset show no screen for the size" "stops fine stops fine" \
+    "$(_small DISK_MIB=3000 SWAP_TYPE=none) $(_small DISK_MIB=4000 SWAP_TYPE=none) $(_small DISK_MIB=4000 SWAP_TYPE=partition SWAP_SIZE_MIB=2048) $(_small DISK_MIB=0 SWAP_TYPE=none)"
+assert_eq "…--resume looks at the partition that is there" "stops" "$( ( _KEEP_DISK=1 PARTITION_SCHEME=auto; lsblk() { if [[ "${*: -1}" == /dev/zz2 ]]; then echo $(( 2000 * 1048576 )); else echo $(( 64000 * 1048576 )); fi; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ) )"
 _problem() { ( ISO_URL="https://e.pl/porteux-$1-current-lxqt-1-x86_64.iso"; for v in "${@:2}"; do export "${v?}"; done; command() { [[ "$*" != "-v mkfs.xfs" ]]; }; [[ -z "$(changes_file_problem)" ]] && echo fine || echo stops ); }
 assert_eq "…without mkfs.xfs that is said before the disk is touched, and only when it matters" "stops fine fine fine" "$(_problem 2.9) $(_problem 3.0) $(_problem 2.9 FILESYSTEM=ext4) $(_problem 2.9 PERSISTENCE_MODE=none)"
 _reset; _setup PERSISTENCE_SIZE_MIB=
@@ -69,6 +73,10 @@ _reset; _setup PERSISTENCE_SIZE_MIB= PART=8000 FREE=7000
 assert_eq "…of a smaller one" "dd porteux/changes.dat 2000" "$(grep dd "${T}/did")"
 _reset; _setup PERSISTENCE_SIZE_MIB=4095 PART=4000 FREE=3200
 assert_eq "more than fits next to the system: as much as fits, and it says so" "dd porteux/changes.dat 1952 1" "$(grep dd "${T}/did") $(grep -c 'gets 1952 MiB, not 4095' "${T}/said" || true)"
+_reset; _setup PERSISTENCE_SIZE_MIB=100
+assert_eq "less than a system needs: the least that works, not the most" "dd porteux/changes.dat 512 1" "$(grep dd "${T}/did") $(grep -c 'gets 512 MiB, not 100' "${T}/said" || true)"
+_reset; _setup PERSISTENCE_SIZE_MIB=4095 PART=6000 FREE=5000 NVIDIA_MODULE=yes
+assert_eq "the driver of NVIDIA lies there twice while it is unpacked: room for that too" "dd porteux/changes.dat 3352" "$(grep dd "${T}/did")"
 _reset
 assert_eq "a partition too small for both: it stops, nothing is written" "STOPPED 0" "$(_setup PERSISTENCE_SIZE_MIB= PART=2300 FREE=1500) $(grep -c '^dd' "${T}/did" || true)"
 _reset
@@ -91,16 +99,16 @@ assert_eq "…none without persistence" "APPEND login=jan x=1|APPEND baseonly no
 echo "=== Mounting it ==="
 _mount() { ( _reset; : > "${MOUNTED}"; export _KEEP_DISK="${2:-0}"; blkid() { echo "$1" >/dev/null; echo "${BLK}"; }; BLK="$1"
     swapon() { :; }; fsck.fat() { echo "fsck.fat $*" >> "${T}/did"; return 1; }; _keep_mounts_here() { :; }
-    findmnt() { if [[ "$*" == *"-S /dev/zz2" && -n "${ELSEWHERE:-}" && ! -e "${T}/gone" ]]; then echo "${ELSEWHERE}"; else return 1; fi; }
-    rm -f "${T}/gone"; umount() { echo "umount $*" >> "${T}/did"; if [[ -n "${BUSY:-}" ]]; then return 1; fi; touch "${T}/gone"; }
+    findmnt() { return 127; }; same_device() { [[ "$1" == "$2" ]]; }; PROC_MOUNTS="${T}/mounts0"; printf '%s\n' "/dev/zz1 /mnt/zz1 vfat rw 0 0" ${ELSEWHERE:+"/dev/zz2 ${ELSEWHERE} vfat rw 0 0"} > "${PROC_MOUNTS}"
+    umount() { echo "umount $*" >> "${T}/did"; if [[ -n "${BUSY:-}" ]]; then return 1; fi; }
     ( mount_filesystems ) >/dev/null 2>&1 || echo STOPPED; grep -v '/boot/efi' "${T}/did" | sed "s|${MOUNTPOINT}|M|" | paste -sd'|' ); }
 assert_eq "nobody but root sees what is on it: there is a config with password hashes" "mount -o umask=077 /dev/zz2 M" "$(_mount vfat)"
 assert_eq "…ext4 as before" "mount /dev/zz2 M" "$(_mount ext4)"
 assert_eq "--resume checks it first: after a power cut it can turn read-only in the middle" "fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(_mount vfat 1)"
-assert_eq "a PorteuX medium has mounted it open to everybody, and a second mount would be like that too" "umount /mnt/zz2|fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(ELSEWHERE=/mnt/zz2 _mount vfat 1)"
+assert_eq "a PorteuX medium has mounted it open to everybody, and a second mount would be like that too" "umount /mnt/my disk|fsck.fat -a /dev/zz2|mount -o umask=077 /dev/zz2 M" "$(ELSEWHERE='/mnt/my\040disk' _mount vfat 1)"
 assert_eq "…somebody uses it there: it stops" "STOPPED|umount /mnt/zz2" "$(ELSEWHERE=/mnt/zz2 BUSY=1 _mount vfat 1 | paste -sd'|')"
 # _by_hand <owner and mode> — the manual scheme, the root mounted already
-_by_hand() { ( _reset; MODE_NOW="$1"; stat() { if [[ "$1" == -c ]]; then echo "${MODE_NOW}"; else echo msdos; fi; }; blkid() { echo vfat; }; same_device() { :; }; swapon() { :; }; _keep_mounts_here() { :; }; findmnt() { return 1; }
+_by_hand() { ( _reset; MODE_NOW="$1"; PROC_MOUNTS=/dev/null; stat() { if [[ "$1" == -c ]]; then echo "${MODE_NOW}"; else echo msdos; fi; }; blkid() { echo vfat; }; same_device() { :; }; swapon() { :; }; _keep_mounts_here() { :; }; findmnt() { return 1; }
     mount_filesystems >/dev/null 2>&1; grep -v '/boot/efi' "${T}/did" | sed "s|${MOUNTPOINT}|M|" | paste -sd'|' ) || true; }
 assert_eq "mounted by hand and open to everybody: mounted again, only for root" "umount M|mount -o umask=077 /dev/zz2 M" "$(_by_hand "0 755")"
 assert_eq "…as it should be: left alone" "" "$(_by_hand "0 700")"
@@ -115,18 +123,23 @@ _valid() { ( _reset; FS="$1"; touch "${T}/cp/persistence"; echo x > "${MOUNTPOIN
 # An ext4 somebody has put there could have etc -> /etc in it, and root would write into the live system
 assert_eq "a file that is there already is never mounted: it is made anew" "again" "$(_valid vfat)"
 assert_eq "…a folder on ext4 is kept, and without persistence there is nothing to make" "good good" "$(_valid ext4) $(_valid vfat PERSISTENCE_MODE=none)"
-_reset; touch "${T}/cp/"{disks,iso_extract,bootloader,optional_modules,system_config,users,umpc_quirks}; echo half > "${MOUNTPOINT}/porteux/changes.dat"; _setup PERSISTENCE_SIZE_MIB=600
-assert_eq "a new file is empty, so what was written into the old one is done again" "bootloader disks iso_extract" "$(command ls "${T}/cp" | paste -sd' ')"
+# _left <filesystem> <checkpoints> — what is still taken as done. Before the first phase: that one
+# asks for a network only when something has to be downloaded.
+_left() { ( _reset; FS="$1"; shift; for c in "$@"; do touch "${T}/cp/${c}"; done; same_device() { :; }; SWAP_TYPE=none ISO_URL=; checkpoint_validate() { case "$1" in persistence) ! target_on_fat ;; esac; }
+    _validate_and_clean_checkpoints >/dev/null 2>&1; command ls "${T}/cp" | paste -sd' ' ); }
+assert_eq "a new file is empty, so what was written into the old one is done again" "bootloader disks iso_extract" "$(_left vfat disks iso_extract bootloader persistence optional_modules system_config users umpc_quirks)"
+assert_eq "…also when the checkpoint of the file itself is lost" "bootloader disks iso_extract" "$(_left vfat disks iso_extract bootloader system_config users)"
+assert_eq "…on ext4 nothing is forgotten" "disks iso_extract persistence system_config users" "$(_left ext4 disks iso_extract persistence system_config users)"
 # _found <fstype> — a root owned by somebody else, as FAT32 shows it when it is mounted so
-_found() { ( d="${T}/f"; rm -rf "${d}"; mkdir -p "${d}${CHECKPOINT_DIR_SUFFIX}"; touch "${d}${CHECKPOINT_DIR_SUFFIX}/disks"
+_found() { ( d="${T}/f"; rm -rf "${d}"; mkdir -p "${d}${CHECKPOINT_DIR_SUFFIX}"; touch "${d}${CHECKPOINT_DIR_SUFFIX}/disks"; echo "TARGET_DISK='/dev/zz'" > "${d}${CONFIG_ON_TARGET}"
     stat() { echo "$([[ "${KIND}" == vfat ]] && echo msdos || echo ext2/ext3)"; }; KIND="$1"
     lsblk() { if [[ "$*" == "-lnpo PATH,FSTYPE" ]]; then echo "/dev/zz2 ${KIND}"; fi; }; get_uuid() { echo U; }
     with_installed_root() { local rc=0; "${@:3}" "${d}" || rc=$?; return "${rc}"; }; journal_knows_more() { return 1; }; findmnt() { return 1; }
-    if [[ "${2:-}" == theirs ]]; then eval "$(declare -f _is_resumable | sed "s/-O \"\${dir}\"/-e \/not-ours/")"; fi
+    if [[ -n "${2:-}" ]]; then eval "$(declare -f _is_resumable | sed "s/-O \"\${$2}\"/-e \/not-ours/")"; fi
     _scan_filesystems >/dev/null 2>&1 || true; echo "${_RESUME_CANDIDATES[*]:-none}" ); }
 assert_eq "an interrupted installation on FAT32 is found" "/dev/zz2 vfat" "$(_found vfat)"
-assert_eq "…also mounted by a PorteuX medium, where all files belong to uid 1000" "/dev/zz2 vfat" "$(_found vfat theirs)"
-assert_eq "…on ext4 the owner still counts" "none" "$(_found ext4 theirs)"
+assert_eq "…also mounted by a PorteuX medium, where all files belong to uid 1000" "/dev/zz2 vfat|/dev/zz2 vfat" "$(_found vfat dir)|$(_found vfat conf)"
+assert_eq "…on ext4 the owner still counts, of the checkpoints and of the config" "/dev/zz2 ext4|none|none" "$(_found ext4)|$(_found ext4 dir)|$(_found ext4 conf)"
 # _take <NON_INTERACTIVE> <answer> [fstype] — what is done with the one that was found
 _take() { ( NON_INTERACTIVE="$1"; answer="$2"; _RESUME_CANDIDATES=("/dev/zz2 ${3:-vfat}"); RESUME_FOUND_PARTITION=""; dialog_yesno() { echo asked >> "${T}/did"; [[ "${answer}" == yes ]]; }; : > "${T}/did"
     get_uuid() { echo U; }; with_installed_root() { :; }; _take_candidate >/dev/null 2>&1 || true; echo "${RESUME_FOUND_PARTITION:-none} $(cat "${T}/did")" ); }
@@ -163,7 +176,10 @@ assert_eq "an 8 GB stick: a quarter of the partition" "1780 offered 1780" "$(_sc
 assert_eq "asked until it fits" "3000 offered 4095,complaint,offered 5000,complaint,offered 3G,complaint,offered 100" "$(_screen 30000 5000 3G 100 3000)"
 assert_eq "ext4: no question" "none " "$(FILESYSTEM=ext4 _screen 30000)"
 assert_eq "no persistence: no question" "none " "$(MODE_CHOSEN=none _screen 30000)"
-assert_eq "manual partitioning, a FAT32 partition: accepted under the name the installer knows" "fat32" "$( ( PARTITION_SCHEME=manual; lsblk() { echo vfat; }; screen_filesystem_select >/dev/null 2>&1; echo "${FILESYSTEM}" ) )"
+# _resumed — the wizard of --resume, which has found a FAT32 and asks for the rest
+_resumed() { ( RESUME_FOUND_PARTITION=/dev/zz2 RESUME_FOUND_FSTYPE=vfat PARTITION_SCHEME=auto; unset FILESYSTEM; same_device() { :; }; whole_disk_of() { echo /dev/zz; }; dialog_radiolist() { shift; echo "$(( $# / 3 ))" > "${T}/items"; echo "$1"; }; screen_filesystem_select >/dev/null 2>&1; echo "${FILESYSTEM} $(cat "${T}/items")" ); }
+assert_eq "--resume without a config: only what is on the disk is offered, so the screens after it ask the right things" "fat32 1" "$(_resumed)"
+assert_eq "manual partitioning, a FAT32 partition: accepted under the name the installer knows" "fat32" "$( ( unset FILESYSTEM; PARTITION_SCHEME=manual; lsblk() { echo vfat; }; screen_filesystem_select >/dev/null 2>&1; echo "${FILESYSTEM}" ) )"
 _accepts() { ( for v in "$@"; do export "${v?}"; done; out=$(validate_config 2>/dev/null || true); grep -c PERSISTENCE_SIZE_MIB <<< "${out}" || true ); }
 assert_eq "accepted sizes: none given, 512, 4095" "0 0 0" "$(_accepts PERSISTENCE_SIZE_MIB=) $(_accepts PERSISTENCE_SIZE_MIB=512) $(_accepts PERSISTENCE_SIZE_MIB=4095)"
 assert_eq "…refused: 4096 (one byte too many), 100, 0" "1 1 1" "$(_accepts PERSISTENCE_SIZE_MIB=4096) $(_accepts PERSISTENCE_SIZE_MIB=100) $(_accepts PERSISTENCE_SIZE_MIB=0)"

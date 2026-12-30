@@ -75,6 +75,9 @@ readonly PORTEUX_CHANGES_FILE="${PORTEUX_BASE_DIR}/changes.dat"
 readonly CHANGES_FILE_MIN_MIB=512
 readonly CHANGES_FILE_MAX_MIB=4095
 readonly CHANGES_FILE_RESERVE_MIB=2048   # of the partition, for the system and its modules
+readonly CHANGES_FILE_NVIDIA_MIB=600     # more: the driver lies there packed and unpacked
+# The phases that write into it. A new file is empty, so they run again.
+readonly -a CHANGES_FILE_PHASES=(optional_modules system_config users umpc_quirks)
 
 # Partition sizes (MiB)
 readonly ESP_SIZE_MIB=512

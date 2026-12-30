@@ -446,6 +446,12 @@ _validate_and_clean_checkpoints() {
             rm -f "${CHECKPOINT_DIR}/${cp_name}"
         fi
     done
+    # On FAT32 the changes are a file that is made anew, so what was written into the old one
+    # is gone. Forgotten already here: the first phase looks at these checkpoints to know
+    # whether a network is needed.
+    if [[ "${PERSISTENCE_MODE:-changes}" == "changes" ]] && target_on_fat && ! checkpoint_reached persistence; then
+        for cp_name in "${CHANGES_FILE_PHASES[@]}"; do rm -f "${CHECKPOINT_DIR}/${cp_name}"; done
+    fi
 }
 
 # _show_phase_status — Show progress bar/info

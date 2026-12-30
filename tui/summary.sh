@@ -88,6 +88,10 @@ screen_summary() {
     fi
 
     # Warnings
+    if [[ "${FILESYSTEM:-}" == "fat32" ]]; then
+        summary+="FAT32 has no permissions: every user of this system, and everybody who\n"
+        summary+="gets the disk, can read and change all of it, the passwords included.\n\n"
+    fi
     if resuming_in_wizard; then
         summary+="The installation on ${ROOT_PARTITION} will be continued.\n"
         summary+="No partition will be created or formatted.\n\n"

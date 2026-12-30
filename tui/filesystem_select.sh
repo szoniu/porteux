@@ -15,6 +15,15 @@ screen_filesystem_select() {
         fi
     fi
 
+    # Going on with an installation found by --resume: nothing is formatted any more, and the
+    # screens after this one depend on what is on the disk
+    if resuming_in_wizard; then
+        FILESYSTEM=$(filesystem_name "${RESUME_FOUND_FSTYPE:-}")
+        FILESYSTEM=$(dialog_radiolist "Filesystem" "${FILESYSTEM}" "the one that is on the disk already" "on") || return ${TUI_BACK}
+        export FILESYSTEM
+        return ${TUI_NEXT}
+    fi
+
     local choice
     choice=$(dialog_radiolist "Filesystem" \
         "ext4"  "ext4 — stable, widely supported (recommended)"  "on" \
