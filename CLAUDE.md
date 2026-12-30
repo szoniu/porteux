@@ -289,9 +289,8 @@ inside the ISO, which is why a version bump needs `--upgrade-base` and a ~1 GB
 download (or `--iso` pointing at an already-mounted ISO/USB).
 
 `--upgrade-base` refuses to run while the target base is loop-mounted (checked via
-`losetup`), and — on a UEFI-booted machine — while it cannot find the ESP that
-holds the second copy of the kernel (`--esp <path>` names it, `--no-esp` declares
-a BIOS-only install). The two safe routes are (a) boot the installed system with `copy2ram`
+`losetup`), and while it cannot find the ESP that holds the second copy of the
+kernel (`--esp <path>` names it, `--no-esp` says that there is only one copy). The two safe routes are (a) boot the installed system with `copy2ram`
 **appended to the label that already carries `changes=/porteux`** — not the stock
 "Copy To RAM" entry — or (b) boot another medium and point at the disk with
 `--base-dir /mnt/<dev>/porteux/base`.
@@ -302,6 +301,7 @@ a BIOS-only install). The two safe routes are (a) boot the installed system with
 
 ```bash
 bash tests/test_config.sh        # Config save/load round-trip + validation
+bash tests/test_upgrade_base.sh  # --upgrade-base: both copies of the kernel, rollback, nothing on other disks
 bash tests/test_dualboot_partition.sh # Dual-boot: only the partition sfdisk created gets formatted (image file)
 bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
@@ -569,14 +569,14 @@ tail -f /tmp/porteux-installer.log
   reads, via `INCLUDE ../../boot/syslinux/porteux.cfg`) and the one left on the
   data partition. `_bootloader_install_efi` updates both — a stale second copy
   reads like the install lost its persistence.
-- **A UEFI install has TWO copies of the kernel**: `_bootloader_install_efi`
-  copies `boot/syslinux` (vmlinuz + initrd + porteux.cfg) onto the ESP, and the
-  firmware boots THAT copy — the data partition's copy is only a fallback. Any
-  tool that swaps the base must refresh both, or the machine boots an old kernel
-  against a new base (no matching `/lib/modules`, i.e. dead). `--upgrade-base`
-  therefore collects every medium under `/mnt/*` (plus `--esp`) that carries
-  `EFI/BOOT/bootx64.efi` or `boot/syslinux/vmlinuz`, and refuses to run on a
-  UEFI-booted machine when it can find only one.
+- **An install has TWO copies of the kernel**: the installer copies the boot files (kernel, initrd, `porteux.cfg`) onto the
+  ESP, and the computer boots THAT copy — the data partition's copy is only a fallback. Any tool that swaps the base must
+  refresh both, or the machine boots an old kernel against a new base (no matching `/lib/modules`, i.e. dead).
+  `--upgrade-base` therefore collects every medium **on the disk of that installation** (plus `--esp`) with a `vmlinuz` in
+  `boot/porteux` or `boot/syslinux`, and refuses to run when it finds only one and there is an ESP to be expected. It used to
+  take any `/mnt/*` with an `EFI/BOOT/bootx64.efi`: PorteuX mounts all disks, so that was the loader of another system too.
+- **2.x upgraded to 3.0 keeps its syslinux** (`--upgrade-base`): the new kernel goes into `boot/syslinux`, and `EFI/BOOT` is
+  replaced only when the ISO keeps its kernel in the same directory. The GRUB of 3.0 looks for `boot/porteux`.
 - **`grep -oP` is GNU-only**: on a BSD/busybox grep it fails and yields an empty
   list, which reads as "the release has no assets". Post-install tooling that may
   run from a foreign live ISO uses `sed`-based extraction instead.

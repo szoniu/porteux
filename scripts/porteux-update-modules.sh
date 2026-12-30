@@ -17,7 +17,7 @@
 #   porteux-update-modules --fix-persistence       # put changes= back on every boot label
 #   porteux-update-modules --fix-persistence --cfg /mnt/sda1/boot/syslinux/porteux.cfg
 #   porteux-update-modules --upgrade-base --esp /mnt/sda1   # UEFI: second kernel copy
-#   porteux-update-modules --upgrade-base --no-esp          # BIOS-only install
+#   porteux-update-modules --upgrade-base --no-esp          # only one copy of the kernel
 #   MODULES_DIR=/path porteux-update-modules ...   # override extra-modules location
 #   BASE_DIR=/path porteux-update-modules ...      # override base-modules location
 #
@@ -299,14 +299,36 @@ _ub_cleanup() {
     return 0
 }
 
-# A new base with the old kernel does not start, and only boot/syslinux is updated below
-# (porteux#5). $1 — root of the installation or of the ISO
-_ub_refuse_grub() {
-    [[ -d "$1/boot/porteux" ]] || return 0
-    echo "ERR: PorteuX 3.0 and later keep the kernel in boot/porteux and start with GRUB." >&2
-    echo "     --upgrade-base cannot update those files yet, and a new base with the old" >&2
-    echo "     kernel does not start. Nothing has been changed." >&2
-    exit 1
+# Where a PorteuX keeps its kernel: boot/porteux since 3.0, boot/syslinux before
+readonly KERNEL_DIRS="boot/porteux boot/syslinux"
+
+# _kernel_dirs <root> — those of them that have a kernel there
+_kernel_dirs() {
+    local d
+    for d in ${KERNEL_DIRS}; do
+        if [[ -f "$1/${d}/vmlinuz" ]]; then echo "${d}"; fi
+    done
+}
+
+# _device_of <path> — the partition it lies on
+_device_of() {
+    local dev mnt found="" at=""
+    while read -r dev mnt _; do
+        if [[ "$1/" == "${mnt%/}/"* && ${#mnt} -ge ${#at} ]]; then found="${dev}" at="${mnt}"; fi
+    done < "${PROC_MOUNTS:-/proc/mounts}"
+    echo "${found}"
+}
+
+# _disk_of <path> — name of the disk it lies on; nothing when that is not known
+_disk_of() { lsblk -no PKNAME "$(_device_of "$1")" 2>/dev/null | head -n1 || true; }
+
+# _copy_kernel <from> <to> — kernel, initrd and microcode; never the boot settings
+_copy_kernel() {
+    local f
+    for f in "$1"/vmlinuz "$1"/initrd.* "$1"/*-ucode.img; do
+        # cp -L, never cp -a: an ESP is FAT32, where --preserve=all fails
+        if [[ -f "${f}" ]]; then cp -L "${f}" "$2/"; fi
+    done
 }
 
 upgrade_base() {
@@ -327,10 +349,10 @@ EOF
     }
 
     local porteux_root media
+    # Physical paths: with "nohd" /mnt/sdb1 is a link to /mnt/live/mnt/sdb1
+    BASE_MODULES_DIR="$(cd "${BASE_MODULES_DIR}" && pwd -P)"
     porteux_root="$(cd "${BASE_MODULES_DIR}/.." && pwd)"   # e.g. /mnt/sdb1/porteux
     media="$(cd "${porteux_root}/.." && pwd)"               # e.g. /mnt/sdb1
-
-    _ub_refuse_grub "${media}"
 
     # Detect the installed desktop variant from the 003-<desktop> base module so
     # we fetch the matching ISO (kde/xfce/lxqt/cinnamon/mate/gnome/lxde/cosmic).
@@ -400,8 +422,6 @@ EOF
         mount -o loop,ro "${iso_file}" "${_iso_mnt}"
     fi
 
-    _ub_refuse_grub "${_iso_mnt}"
-
     # ISO layout: the release's base modules are in /porteux/base (older ISOs
     # shipped them in /porteux/modules — accept both).
     local iso_base=""
@@ -414,37 +434,58 @@ EOF
     fi
     echo "ISO base dir:   ${iso_base}"
 
+    local iso_kernel
+    iso_kernel="$(_kernel_dirs "${_iso_mnt}" | head -n1)"
+    [[ -n "${iso_kernel}" ]] || { echo "ERR: no kernel under ${_iso_mnt}/{${KERNEL_DIRS// /,}} — not a PorteuX ISO? Nothing has been changed." >&2; exit 1; }
+
     # ---- which media carry boot files -----------------------------------------
-    # A UEFI install made by this installer keeps a SECOND copy of the kernel:
-    # the installer copies boot/syslinux and EFI/BOOT onto the ESP (a separate
-    # FAT32 partition), and the firmware boots THAT copy. Upgrading only the data
-    # partition leaves the old vmlinuz+initrd in charge of a new base — the
-    # running kernel then has no matching /lib/modules and the system is dead on
-    # arrival. So collect every medium that holds a bootable copy.
+    # The installer keeps a SECOND copy of the kernel: it copies the boot files onto
+    # the ESP (a separate FAT32 partition, there in BIOS mode too), and the computer
+    # boots THAT copy. Upgrading only the data partition leaves the old vmlinuz+initrd
+    # in charge of a new base — the running kernel then has no matching /lib/modules
+    # and the system is dead on arrival. So collect every copy, but only on the disk
+    # of this installation: everything PorteuX can mount is under /mnt, and a kernel
+    # on another disk belongs to another PorteuX, whose base stays as it is. An ESP
+    # with no kernel of PorteuX on it is somebody else's.
     local -a boot_roots=("${media}")
-    local c r
-    for c in "${ESP_PATHS[@]+"${ESP_PATHS[@]}"}" "${media}/boot/efi" /boot/efi /mnt/*/boot/efi /mnt/*; do
-        [[ -d "${c}" ]] || continue
-        [[ -f "${c}/EFI/BOOT/bootx64.efi" || -d "${c}/boot/syslinux" ]] || continue
-        r="$(cd "${c}" && pwd)"
-        [[ "${r}" == "${media}" ]] && continue
-        # only real second copies: must carry a kernel or the loader
-        [[ -f "${r}/boot/syslinux/vmlinuz" || -f "${r}/EFI/BOOT/bootx64.efi" ]] || continue
+    local c r disk
+    disk="$(_disk_of "${media}")"
+    for c in "${ESP_PATHS[@]+"${ESP_PATHS[@]}"}"; do
+        r="$(cd "${c}" 2>/dev/null && pwd -P)" || { echo "ERR: --esp ${c} is not a directory" >&2; exit 1; }
+        [[ -n "$(_kernel_dirs "${r}")" ]] || { echo "ERR: --esp ${c} has no kernel of PorteuX on it. Nothing has been changed." >&2; exit 1; }
+        case " ${boot_roots[*]} " in *" ${r} "*) ;; *) boot_roots+=("${r}") ;; esac
+    done
+    for c in "${media}/boot/efi" /boot/efi "${MNT_DIR:-/mnt}"/*/boot/efi "${MNT_DIR:-/mnt}"/*; do
+        [[ -d "${c}" && -n "$(_kernel_dirs "${c}")" ]] || continue
+        r="$(cd "${c}" && pwd -P)"
         case " ${boot_roots[*]} " in *" ${r} "*) continue ;; esac
+        # The ISO or the medium this was started from
+        [[ "${r}" != "$(cd "${_iso_mnt}" && pwd -P)" ]] || continue
+        if [[ "$(_disk_of "${r}")" != "${disk}" ]]; then
+            echo "NOTE: ${r} has a kernel of PorteuX too, but on another disk — left alone. If this installation starts from it: --esp ${r}"
+            continue
+        fi
         boot_roots+=("${r}")
     done
 
-    if [[ ${#boot_roots[@]} -eq 1 && -d /sys/firmware/efi && ${NO_ESP} -ne 1 && ${FORCE} -ne 1 ]]; then
-        cat >&2 <<EOF
-ERR: this machine booted in UEFI mode and no ESP with PorteuX boot files was found
-     besides ${media}. On a UEFI install the firmware loads vmlinuz/initrd from the
-     ESP, so upgrading only ${media} would leave the OLD kernel driving the NEW
+    if [[ ${#boot_roots[@]} -eq 1 && ${NO_ESP} -ne 1 && ${FORCE} -ne 1 ]]; then
+        # In BIOS mode there may really be none, unless that disk has a FAT partition
+        local fat="" part type
+        while read -r part type; do
+            if [[ "${type}" == "vfat" && "${part}" != "$(_device_of "${media}")" ]]; then fat+="${fat:+ }${part}"; fi
+        done < <(lsblk -nrpo NAME,FSTYPE "/dev/${disk}" 2>/dev/null || true)
+        if [[ -d "${EFI_DIR:-/sys/firmware/efi}" || -n "${fat}" ]]; then
+            cat >&2 <<EOF
+ERR: no second copy of the boot files was found besides ${media}.
+     The computer loads vmlinuz/initrd from the FAT partition (ESP)${fat:+, here probably ${fat}},
+     so upgrading only ${media} would leave the OLD kernel driving the NEW
      base — an unbootable system. Nothing has been changed yet. Do one of:
        - mount the ESP and point at it:  --esp /mnt/<esp>
        - mount it anywhere under /mnt and re-run (it is auto-detected)
-       - if this install really boots via BIOS/syslinux only:  --no-esp
+       - if this install really has only one copy:  --no-esp
 EOF
-        exit 1
+            exit 1
+        fi
     fi
     echo "Boot media:     ${boot_roots[*]}"
 
@@ -466,64 +507,59 @@ EOF
         fi
     fi
 
-    # Per-medium backup of the boot files, BEFORE anything is overwritten.
-    local slug i=0
-    declare -a bak_slugs=()
+    # Per-medium backup of the boot files, BEFORE anything is overwritten. Each copy
+    # gets a line of the rollback, so that one can only name what is really there.
+    local kdir i=0
+    local -a undo=()
     for r in "${boot_roots[@]}"; do
-        slug="boot-$((i++))"
-        bak_slugs+=("${slug}")
-        mkdir -p "${bak}/${slug}"
-        printf '%s\n' "${r}" > "${bak}/${slug}/.origin"
-        if [[ -d "${r}/boot/syslinux" ]]; then
-            mkdir -p "${bak}/${slug}/boot-syslinux"
-            # cp -rL, never cp -a: an ESP is FAT32 and --preserve=all fails there.
-            cp -rL "${r}/boot/syslinux/vmlinuz" "${bak}/${slug}/boot-syslinux/" 2>/dev/null || true
-            cp -rL "${r}/boot/syslinux/"initrd.* "${bak}/${slug}/boot-syslinux/" 2>/dev/null || true
-            if [[ -f "${r}/boot/syslinux/vmlinuz" && ! -f "${bak}/${slug}/boot-syslinux/vmlinuz" ]]; then
-                echo "ERR: could not back up ${r}/boot/syslinux/vmlinuz — refusing to upgrade without a rollback." >&2
+        for kdir in $(_kernel_dirs "${r}"); do
+            mkdir -p "${bak}/boot-${i}/${kdir}"
+            _copy_kernel "${r}/${kdir}" "${bak}/boot-${i}/${kdir}"
+            if ! cmp -s "${r}/${kdir}/vmlinuz" "${bak}/boot-${i}/${kdir}/vmlinuz"; then
+                echo "ERR: could not back up ${r}/${kdir}/vmlinuz — refusing to upgrade without a rollback." >&2
                 exit 1
             fi
-        fi
+            undo+=("cp -rL ${bak}/boot-${i}/${kdir}/. ${r}/${kdir}/")
+        done
         if [[ -d "${r}/EFI/BOOT" ]]; then
-            mkdir -p "${bak}/${slug}/EFI-BOOT"
-            cp -rL "${r}/EFI/BOOT/." "${bak}/${slug}/EFI-BOOT/" 2>/dev/null || true
+            mkdir -p "${bak}/boot-${i}/EFI/BOOT"
+            cp -rL "${r}/EFI/BOOT/." "${bak}/boot-${i}/EFI/BOOT/"
+            undo+=("cp -rL ${bak}/boot-${i}/EFI/BOOT/. ${r}/EFI/BOOT/")
         fi
+        i=$((i+1))
     done
 
     # Rollback text is printed on success AND from the ERR trap, so an abort in
     # the middle of the swap never leaves the user without recovery instructions.
     _ub_rollback_hint() {
-        local j=0 rr
         echo
         echo "ROLLBACK (restores the previous base and boot files):"
         echo "  rm -f ${BASE_MODULES_DIR}/000-*.xzm ${BASE_MODULES_DIR}/001-*.xzm ${BASE_MODULES_DIR}/002-*.xzm ${BASE_MODULES_DIR}/003-*.xzm"
         echo "  mv ${bak}/modules/*.xzm ${BASE_MODULES_DIR}/"
-        for rr in "${boot_roots[@]}"; do
-            echo "  cp -rL ${bak}/boot-${j}/boot-syslinux/. ${rr}/boot/syslinux/  2>/dev/null"
-            echo "  cp -rL ${bak}/boot-${j}/EFI-BOOT/. ${rr}/EFI/BOOT/           2>/dev/null"
-            j=$((j+1))
-        done
+        printf '  %s\n' "${undo[@]}"
         echo "  sync"
     }
 
-    for f in "${BASE_MODULES_DIR}"/000-*.xzm "${BASE_MODULES_DIR}"/001-*.xzm \
-             "${BASE_MODULES_DIR}"/002-*.xzm "${BASE_MODULES_DIR}"/003-*.xzm; do
-        [[ -e "$f" ]] && mv "$f" "${bak}/modules/"
-    done
     # From here on the install is mid-swap: any abort must print the rollback.
     trap '_ub_rollback_hint >&2' ERR
+    for f in "${BASE_MODULES_DIR}"/000-*.xzm "${BASE_MODULES_DIR}"/001-*.xzm \
+             "${BASE_MODULES_DIR}"/002-*.xzm "${BASE_MODULES_DIR}"/003-*.xzm; do
+        if [[ -e "$f" ]]; then mv "$f" "${bak}/modules/"; fi
+    done
 
     # ---- install the new base + boot ------------------------------------------
     echo "Installing new base modules ..."
     cp -v "${iso_base}/"*.xzm "${BASE_MODULES_DIR}/"
 
+    # The kernel goes where this installation has it: the syslinux of a 2.x keeps loading
+    # boot/syslinux, also with a kernel of 3.0. Its loader is replaced only by one that
+    # looks in the same place — the GRUB of 3.0 would end at "grub>" there.
     for r in "${boot_roots[@]}"; do
-        if [[ -d "${r}/boot/syslinux" ]]; then
-            echo "Installing new kernel + initrd -> ${r}/boot/syslinux ..."
-            cp -rL "${_iso_mnt}/boot/syslinux/vmlinuz" "${r}/boot/syslinux/"
-            cp -rL "${_iso_mnt}/boot/syslinux/"initrd.* "${r}/boot/syslinux/"
-        fi
-        if [[ -d "${_iso_mnt}/EFI/BOOT" && -d "${r}/EFI/BOOT" ]]; then
+        for kdir in $(_kernel_dirs "${r}"); do
+            echo "Installing new kernel + initrd -> ${r}/${kdir} ..."
+            _copy_kernel "${_iso_mnt}/${iso_kernel}" "${r}/${kdir}"
+        done
+        if [[ -d "${_iso_mnt}/EFI/BOOT" && -d "${r}/EFI/BOOT" && -f "${r}/${iso_kernel}/vmlinuz" ]]; then
             echo "Refreshing EFI loader -> ${r}/EFI/BOOT ..."
             cp -rL "${_iso_mnt}/EFI/BOOT/." "${r}/EFI/BOOT/"
         fi
