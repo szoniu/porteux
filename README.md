@@ -311,7 +311,7 @@ To nie brak pakietu — helper to zwykły skrypt, którego w tej sesji po prostu
    ```bash
    sudo porteux-update-modules --fix-persistence
    ```
-   Dopisuje `changes=/porteux` do każdej etykiety poza `fresh`/`text-fresh`, w każdej znalezionej kopii `porteux.cfg` i `grub.cfg` (partycja danych **i** ESP), z backupem `porteux.cfg.bak-<data>`; nigdy nie nadpisze configu wynikiem, w którym zabrakłoby etykiet. Gdy znajdzie więcej niż jedną instalację, wypisze listę i poprosi o `--yes` albo o wskazanie jednej: `--cfg /mnt/<dev>/boot/syslinux/porteux.cfg`. Opcjonalnie `LOGIN_USER=<user>` przywraca też autologin.
+   Dopisuje `changes=/porteux` (na FAT32 `changes=/porteux/changes.dat`) do każdej etykiety poza `fresh`/`text-fresh`, w każdej znalezionej kopii `porteux.cfg` i `grub.cfg` (partycja danych **i** ESP), z backupem `porteux.cfg.bak-<data>`; nigdy nie nadpisze configu wynikiem, w którym zabrakłoby etykiet. Gdy znajdzie więcej niż jedną instalację, wypisze listę i poprosi o `--yes` albo o wskazanie jednej: `--cfg /mnt/<dev>/boot/syslinux/porteux.cfg`. Opcjonalnie `LOGIN_USER=<user>` przywraca też autologin.
 
 **Po boocie root ma hasło `toor`, nie ma mojego konta** — ten sam powód: sesja bez warstwy `changes`. Nie instaluj ponownie, tylko zbootuj etykietę z `changes=/porteux` (albo napraw ją `--fix-persistence`).
 
