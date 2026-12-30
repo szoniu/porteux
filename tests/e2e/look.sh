@@ -25,6 +25,8 @@ _copy() { cp --sparse=always "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
 NTFS=ntfs3; if ! modprobe -q ntfs3 2>/dev/null && grep -w ntfs /proc/filesystems >/dev/null; then NTFS=ntfs; fi
 
 PASS=0 FAIL=0
+# Only the partition under test: other disks of the machine have an answer of their own
+unreadable() { if [[ " ${UNREADABLE_PARTITIONS:-} " == *" ${LOOP} "* ]]; then echo unreadable; fi; }
 ok() { if [[ "$2" == "$3" ]]; then echo "  PASS: $1"; PASS=$(( PASS + 1 )); else echo "  FAIL: $1 — expected '$2', got '$3'"; FAIL=$(( FAIL + 1 )); fi; }
 
 # crashed <name> <fstype> <function> — a filesystem as it is after a power cut: made and
@@ -127,11 +129,11 @@ look() {
         ok "nor one the installer was only started from; nothing is written to it" "${before}" "$(sum "${LOOP}")"
         gone; crashed upgraded "${fs}" _upgraded; before=$(sum "${LOOP}"); detect_installed_oses >/dev/null 2>&1 || true
         ok "a system only the journal knows of: found, or erasing it takes more than a yes" yes \
-            "$([[ -n "${DETECTED_OSES[${LOOP}]:-}" || -n "${UNREADABLE_PARTITIONS# }" ]] && echo yes || echo "no: ${UNREADABLE_PARTITIONS}")"
+            "$([[ -n "${DETECTED_OSES[${LOOP}]:-}$(unreadable)" ]] && echo yes || echo no)"
         ok "…and nothing is written" "${before}" "$(sum "${LOOP}")"
         if [[ "${fs}" == btrfs ]]; then
             gone; closed data btrfs _data; before=$(sum "${LOOP}"); detect_installed_oses >/dev/null 2>&1 || true
-            ok "a clean btrfs with data and no system: nothing to say" "[]" "[${DETECTED_OSES[${LOOP}]:-}${UNREADABLE_PARTITIONS}]"
+            ok "a clean btrfs with data and no system: nothing to say" "[]" "[${DETECTED_OSES[${LOOP}]:-}$(unreadable)]"
             gone; crashed sub btrfs _in_rootfs; before=$(sum "${LOOP}"); detect_installed_oses >/dev/null 2>&1 || true
             ok "a system in a subvolume nobody has a list of" "Debian of Jan" "${DETECTED_OSES[${LOOP}]:-}"
             ok "…and nothing is written" "${before}" "$(sum "${LOOP}")"
