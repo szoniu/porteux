@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
 export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" DATA_DIR="${SCRIPT_DIR}/data" LOG_FILE="${T}/log" DRY_RUN=0 MOUNTPOINT="${T}/mnt"
 : > "${LOG_FILE}"
-for _m in constants logging utils bootloader iso; do source "${LIB_DIR}/${_m}.sh"; done
+for _m in constants logging utils persistence bootloader iso; do source "${LIB_DIR}/${_m}.sh"; done
 
 PASS=0
 FAIL=0
@@ -179,7 +179,7 @@ _fixed() {
 assert_eq "--fix-persistence on a FAT32 installation: the same" "changes=EXIT:/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed vfat)"
 assert_eq "…a FAT32 stick next to an ext4 installation changes nothing" "changes=/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed ext4)"
 FILESYSTEM=fat32; _install 3; unset FILESYSTEM
-assert_eq "FAT32 cannot hold a folder of changes: as upstream has it" "changes=EXIT:/porteux login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"
+assert_eq "FAT32 cannot hold a folder of changes: they are in a file" "changes=/porteux/changes.dat login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"
 
 echo "=== Cut off between the download and the extraction ==="
 # Only iso_download said where the file is, and --resume skips it

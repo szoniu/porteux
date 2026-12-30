@@ -133,10 +133,14 @@ _is_resumable() {
     local uuid="$1" root="$2" dir="$2${CHECKPOINT_DIR_SUFFIX}" f
     # Only what root has written: /tmp of another system on this machine is open to
     # all of its users, and what is read here steers the install.
-    [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
+    # FAT32 has no owners, only one that whoever mounts it gives to all the files: a PorteuX
+    # medium says uid 1000. Whoever can write there can change the system itself as well.
+    local fat=0
+    if is_on_fat "${root}"; then fat=1; fi
+    [[ -d "${dir}" && ! -L "${dir}" ]] && [[ ${fat} -eq 1 || -O "${dir}" ]] || return 1
     local conf="${root}${CONFIG_ON_TARGET}"
     if [[ -e "${conf}" || -L "${conf}" ]]; then
-        [[ -f "${conf}" && ! -L "${conf}" && -O "${conf}" ]] || return 1
+        [[ -f "${conf}" && ! -L "${conf}" ]] && [[ ${fat} -eq 1 || -O "${conf}" ]] || return 1
         # A config that belongs to another filesystem: copies made by --resume used
         # to stay in /tmp of the system it was run from
         local owner
@@ -210,7 +214,7 @@ _scan_filesystems() {
     for entry in "${list[@]}"; do
         read -r part fstype <<< "${entry}"
         case "${fstype}" in
-            ext4|ext3|xfs|btrfs) ;;
+            ext4|ext3|xfs|btrfs|vfat) ;;
             *) continue ;;
         esac
         # Never the system this installer is running from
@@ -592,9 +596,7 @@ resume_keep_layout() {
         export SWAP_PARTITION SWAP_TYPE SWAP_SIZE_MIB
     fi
 
-    FILESYSTEM="${RESUME_FOUND_FSTYPE}"
-    # The same driver mounts both, and the installer knows only this name
-    if [[ "${FILESYSTEM}" == "ext3" ]]; then FILESYSTEM="ext4"; fi
+    FILESYSTEM=$(filesystem_name "${RESUME_FOUND_FSTYPE}")
     export FILESYSTEM
 }
 

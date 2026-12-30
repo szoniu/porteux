@@ -300,6 +300,27 @@ fstype_on() {
     if [[ "${real}" =~ ^[A-Za-z0-9_]+$ ]]; then echo "${real}"; else echo "${2:-}"; fi
 }
 
+# filesystem_name <type> — What this installer calls it. blkid says vfat, and the same driver
+# mounts ext3 and ext4.
+filesystem_name() {
+    case "$1" in
+        vfat) echo fat32 ;;
+        ext3) echo ext4 ;;
+        *)    echo "$1" ;;
+    esac
+}
+
+# is_on_fat <directory> — Does it lie on a FAT filesystem?
+is_on_fat() {
+    [[ "$(stat -f -c %T "$1" 2>/dev/null)" == "msdos" ]]
+}
+
+# target_on_fat — Is the data partition FAT32? By what is mounted: in the manual scheme the
+# config can be wrong.
+target_on_fat() {
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then is_on_fat "${MOUNTPOINT}"; else [[ "${FILESYSTEM:-}" == "fat32" ]]; fi
+}
+
 # journal_knows_more <partition> <fstype> — Can there be files a look without the journal
 # does not show? Then "nothing is there" is not true yet.
 journal_knows_more() {
@@ -446,6 +467,9 @@ checkpoint_validate() {
             if checkpoint_reached iso_extract && checkpoint_validate iso_extract; then return 0; fi
             # The very file: another desktop or a newer release has another name
             [[ -n "${ISO_URL:-}" && -f "${MOUNTPOINT}/tmp/$(basename "${ISO_URL}")" ]] ;;
+        persistence)
+            # On FAT32 the phases after this one write into a file, and it has to be open
+            [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]] || ! target_on_fat || changes_file_open ;;
         kernel)
             ls "${MOUNTPOINT}/boot/syslinux/vmlinuz" &>/dev/null 2>&1 ;;
         system_config)
@@ -466,7 +490,9 @@ checkpoint_migrate_to_target() {
     local target_dir="${MOUNTPOINT}${CHECKPOINT_DIR_SUFFIX}" f
     [[ "${CHECKPOINT_DIR}" == "${target_dir}" ]] && return 0
     mkdir -p "${target_dir}" "${CHECKPOINT_DIR}"
-    if cp -a "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null; then
+    # Without owners and permissions the second time: FAT32 has none, and left in /tmp of the
+    # live system the checkpoints were gone with the first power cut
+    if cp -a "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null || cp -r "${CHECKPOINT_DIR}/." "${target_dir}/" 2>/dev/null; then
         for f in "${target_dir}"/*; do
             if [[ -f "${f}" && ! -e "${CHECKPOINT_DIR}/${f##*/}" ]]; then rm -f "${f}"; fi
         done
@@ -800,7 +826,7 @@ infer_config_from_partition() {
 
     # Set direct values from arguments
     ROOT_PARTITION="${part}"
-    FILESYSTEM="${fstype}"
+    FILESYSTEM=$(filesystem_name "${fstype}")
     TARGET_DISK=$(whole_disk_of "${part}")
     export ROOT_PARTITION FILESYSTEM TARGET_DISK
 

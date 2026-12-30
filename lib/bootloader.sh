@@ -348,11 +348,9 @@ _rewrite_boot_config() {
     # Permanent install → plain folder mode (continuous save, survives reboot/crash,
     # loads the pre-seeded /porteux/changes at boot). NOT EXIT: — that's upstream's
     # LIVE-USB default (RAM buffer, saved only at clean shutdown) and would drop the
-    # pre-seeded user/system config and any unsaved changes. (FAT32 ESP/root would
-    # need a .dat container instead — folder mode requires a Linux filesystem.)
-    local changes_param="changes=/${PORTEUX_PERSISTENCE_DIR}"
-    # A folder on FAT32 cannot hold the changes: what upstream has stays (porteux#5)
-    if [[ "${FILESYSTEM:-}" == "fat32" ]]; then changes_param="changes=EXIT:/${PORTEUX_PERSISTENCE_DIR}"; fi
+    # pre-seeded user/system config and any unsaved changes.
+    local changes_param
+    changes_param=$(persistence_get_boot_param)
     # PorteuX rc.4 reads the `login=` cheatcode and rewrites
     # /etc/lightdm/lightdm.conf's autologin-user accordingly. This is the
     # native LightDM autologin path on PorteuX — drop-ins in lightdm.conf.d

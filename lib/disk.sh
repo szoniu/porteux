@@ -57,6 +57,16 @@ disk_plan_show() {
     done
 }
 
+# _root_partition_type <gpt|dos> — Windows shows only partitions of its own kinds, and to be
+# read there as well is what FAT32 is taken for
+_root_partition_type() {
+    if [[ "${FILESYSTEM:-ext4}" == "fat32" ]]; then
+        if [[ "$1" == "dos" ]]; then echo "c"; else echo "${GPT_TYPE_WINDOWS_DATA}"; fi
+    else
+        if [[ "$1" == "dos" ]]; then echo "83"; else echo "${GPT_TYPE_LINUX}"; fi
+    fi
+}
+
 # disk_plan_auto — Generate auto-partitioning plan using sfdisk
 disk_plan_auto() {
     local disk="${TARGET_DISK}"
@@ -69,9 +79,10 @@ disk_plan_auto() {
     # Build sfdisk script — single atomic operation for all partitions.
     # In BIOS mode the boot loader lies in the sectors after the first one, and GPT has its
     # table there. The same partitions then, in an MS-DOS table; it has no names.
-    local sfdisk_script table="GPT" type_esp="${GPT_TYPE_EFI}, name=ESP" type_swap="${GPT_TYPE_SWAP}, name=swap" type_root="${GPT_TYPE_LINUX}, name=linux"
+    local sfdisk_script table="GPT" type_esp="${GPT_TYPE_EFI}, name=ESP" type_swap="${GPT_TYPE_SWAP}, name=swap" type_root
+    type_root="$(_root_partition_type gpt), name=linux"
     if ! is_efi; then
-        table="MS-DOS" type_esp="ef, bootable" type_swap="82" type_root="83"
+        table="MS-DOS" type_esp="ef, bootable" type_swap="82" type_root="$(_root_partition_type dos)"
     fi
     if [[ "${table}" == "GPT" ]]; then sfdisk_script="label: gpt"$'\n'; else sfdisk_script="label: dos"$'\n'; fi
     sfdisk_script+="start=1MiB, size=${ESP_SIZE_MIB}MiB, type=${type_esp}"$'\n'
@@ -335,7 +346,7 @@ disk_plan_dualboot() {
         # the list" both say 4 — somebody else's data. So nothing that formats is
         # planned here; disk_execute_plan finds the partition once it exists.
         disk_plan_add_stdin "Create root partition in free space" \
-            "type=${GPT_TYPE_LINUX}, name=linux"$'\n' \
+            "type=$(_root_partition_type gpt), name=linux"$'\n' \
             sfdisk --append --force --no-reread "${disk}"
         _DUALBOOT_RESOLVE_ROOT=1
         einfo "The new partition will be formatted as ${FILESYSTEM:-ext4} once sfdisk has created it"
@@ -359,8 +370,8 @@ _live_system_on() {
     for f in "${SYSFS:-/sys}"/block/loop*/loop/backing_file; do
         [[ -f "${f}" ]] || continue
         read -r file < "${f}" || true
-        # The ISO that the installer itself has downloaded and mounted
-        if [[ "${file}" == "${MOUNTPOINT}"/tmp/* ]]; then continue; fi
+        # The ISO that the installer itself has downloaded and mounted, and its file for the changes
+        if [[ "${file}" == "${MOUNTPOINT}"/tmp/* || "${file}" == "${MOUNTPOINT}/${PORTEUX_CHANGES_FILE}" ]]; then continue; fi
         files+=("${file}")
     done
     for f in "${SYSFS:-/sys}"/fs/aufs/si_*/br[0-9]*; do
@@ -667,6 +678,27 @@ _keep_mounts_here() {
     mount --make-private "${MOUNTPOINT}" 2>/dev/null || ewarn "Other programs of the live medium can keep the disk busy"
 }
 
+# _prepare_fat_root — Before a FAT32 root is mounted
+#
+# FAT32 has no owners or permissions of its own, only those of the mount, and a second mount
+# gets the options of the first. A PorteuX medium mounts every partition it finds, for uid
+# 1000 and open to all: the config with the password hashes would be too, and chmod fails.
+_prepare_fat_root() {
+    local mnt
+    while mnt=$(findmnt -nro TARGET -S "${ROOT_PARTITION}" 2>/dev/null | tail -1) && [[ -n "${mnt}" ]]; do
+        printf -v mnt '%b' "${mnt}"    # a space is written as \x20
+        if umount "${mnt}" 2>/dev/null; then continue; fi
+        require_disk_not_live "$(whole_disk_of "${ROOT_PARTITION}")"
+        die "${ROOT_PARTITION} is in use at ${mnt} and cannot be unmounted. Close what uses it, then run ./install.sh --resume"
+    done
+    # There is no journal: after a power cut in the middle of writing the kernel finds an
+    # error sooner or later and turns the partition read-only. It is our own unfinished
+    # installation, so what was half written may be thrown away.
+    if [[ "${_KEEP_DISK:-0}" == "1" ]] && command -v fsck.fat >/dev/null; then
+        fsck.fat -a "${ROOT_PARTITION}" >> "${LOG_FILE}" 2>&1 || einfo "${ROOT_PARTITION} was checked, see ${LOG_FILE}"
+    fi
+}
+
 # mount_filesystems — Mount root and ESP
 mount_filesystems() {
     einfo "Mounting filesystems..."
@@ -691,7 +723,13 @@ mount_filesystems() {
     # level, so data inside a @ subvolume would install fine and never boot.
     # Each mount is skipped when it is there already: --resume gets here twice.
     if ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
-        try "Mounting root filesystem" mount "${ROOT_PARTITION}" "${MOUNTPOINT}"
+        local -a opts=()
+        case "$(fstype_on "${ROOT_PARTITION}" "${FILESYSTEM:-}")" in
+            vfat|fat32) _prepare_fat_root; opts=(-o umask=077) ;;
+        esac
+        try "Mounting root filesystem" mount "${opts[@]}" "${ROOT_PARTITION}" "${MOUNTPOINT}"
+        # What fsck.fat has saved of files cut off by a power cut
+        if [[ ${#opts[@]} -gt 0 && "${_KEEP_DISK:-0}" == "1" ]]; then rm -f "${MOUNTPOINT}"/FSCK[0-9][0-9][0-9][0-9].REC; fi
         _keep_mounts_here
     fi
 
@@ -730,9 +768,11 @@ unmount_filesystems() {
     local -a mounts
     readarray -t mounts < <(awk -v mp="${MOUNTPOINT}" '$2 == mp || $2 ~ "^"mp"/" {print $2}' "${PROC_MOUNTS:-/proc/mounts}" 2>/dev/null | sort -r)
 
+    # Lazily only what is in use: the file with the changes has to be closed before the FAT32
+    # partition it lies on, and "unmounted" has to mean that everything is written
     local mnt
     for mnt in "${mounts[@]}"; do
-        umount -l "${mnt}" 2>/dev/null || true
+        umount "${mnt}" 2>/dev/null || umount -l "${mnt}" 2>/dev/null || true
     done
 
     _TARGET_MOUNTED=0

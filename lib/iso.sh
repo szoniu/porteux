@@ -242,7 +242,11 @@ iso_extract() {
 
     # Copy all contents from ISO to target
     einfo "Copying ISO contents to target..."
-    try "Extracting ISO contents" cp -a "${iso_mount}/." "${target}/"
+    # The files of the ISO have an owner, and FAT32 cannot keep one: cp -a ends with an
+    # error there, however often it is repeated (porteux#5)
+    local how="-a"
+    if target_on_fat; then how="-rL"; fi
+    try "Extracting ISO contents" cp "${how}" "${iso_mount}/." "${target}/"
 
     # Unmount ISO
     try "Unmounting ISO" umount "${iso_mount}"

@@ -37,7 +37,10 @@ screen_summary() {
     summary+="  Desktop:        ${DESKTOP_VARIANT:-kde}\n"
     summary+="  Display server: ${DISPLAY_SERVER:-auto}\n"
     summary+="  Boot mode:      ${BOOT_MODE:-normal}\n"
-    summary+="  Persistence:    ${PERSISTENCE_MODE:-changes}\n"
+    summary+="  Persistence:    ${PERSISTENCE_MODE:-changes}"
+    [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" && -n "${PERSISTENCE_SIZE_MIB:-}" ]] && \
+        summary+=" (one file of ${PERSISTENCE_SIZE_MIB} MiB)"
+    summary+="\n"
     summary+="\n"
 
     # GPU
