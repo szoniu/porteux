@@ -163,21 +163,26 @@ esac
 # menu entry like `Copy To RAM` silently drops the overlay.
 # _fat32_data — Where the installation that boot config $1 belongs to is mounted, if it is on
 # FAT32. The config lies on the data partition or on the ESP of the same disk. $2 — /porteux
+# Returns 1 when it is on something else, 2 when it is not mounted, so nobody can tell.
 _fat32_data() {
     local dev mnt type cdev="" cmnt="" disk
     while read -r dev mnt type _; do
+        printf -v mnt '%b' "${mnt//\\/\\0}"    # a space is written as \040
         if [[ "$1" == "${mnt%/}"/* && ${#mnt} -gt ${#cmnt} ]]; then cdev="${dev}" cmnt="${mnt}"; fi
     done < "${PROC_MOUNTS:-/proc/mounts}"
-    [[ -n "${cdev}" ]] || return 1
+    [[ -n "${cdev}" ]] || return 2
     disk="$(lsblk -no PKNAME "${cdev}" 2>/dev/null | head -n1 || true)"
+    local rc=2
     while read -r dev mnt type _; do
+        printf -v mnt '%b' "${mnt//\\/\\0}"
         [[ -d "${mnt%/}$2/base" ]] || continue
         if [[ "${mnt}" != "${cmnt}" ]]; then
             [[ -n "${disk}" && "$(lsblk -no PKNAME "${dev}" 2>/dev/null | head -n1 || true)" == "${disk}" ]] || continue
         fi
         if [[ "${type}" == "vfat" ]]; then printf '%s\n' "${mnt%/}"; return 0; fi
+        rc=1
     done < "${PROC_MOUNTS:-/proc/mounts}"
-    return 1
+    return "${rc}"
 }
 
 fix_persistence() {
@@ -222,13 +227,22 @@ fix_persistence() {
     # unset means "leave whatever login= the labels already carry".
     local login_param=""
     [[ -n "${LOGIN_USER:-}" ]] && login_param="login=${LOGIN_USER}"
-    local changes data kept=""
+    local changes data seen
     local rc=0
     for c in "${cfgs[@]}"; do
         # A folder on FAT32 cannot hold the changes, PorteuX refuses it at the start: there
         # the installer has put them into a file. Without that one, as upstream has it.
         changes="changes=${base}"
-        if data="$(_fat32_data "${c}" "${base}")"; then
+        seen=0
+        data="$(_fat32_data "${c}" "${base}")" || seen=$?
+        if [[ ${seen} -eq 2 ]]; then
+            # A config that names the file is from such an installation
+            if grep -qE "changes=${base}/changes\.dat([[:space:]]|\$)" "${c}"; then
+                changes="changes=${base}/changes.dat"
+            else
+                echo "NOTE: the partition with ${base} is not mounted, so it is taken for a Linux filesystem. If it is FAT32, mount it and run this again: its changes are in ${base}/changes.dat." >&2
+            fi
+        elif [[ ${seen} -eq 0 ]]; then
             changes="changes=${base}/changes.dat"
             if [[ ! -f "${data}${base}/changes.dat" ]]; then
                 changes="changes=EXIT:${base}"
@@ -273,8 +287,7 @@ fix_persistence() {
         if [[ -s "${c}.new" ]] && grep -qE '^[[:space:]]*(LABEL|menuentry)' "${c}.new"; then
             cat "${c}.new" > "${c}"
             rm -f "${c}.new"
-            echo "fixed: ${c}  (backup: ${c}.bak-*)"
-            if [[ "${changes}" != *EXIT:* ]]; then kept="${changes#changes=}"; fi
+            echo "fixed: ${c}  (backup: ${c}.bak-*), every non-'fresh' label has ${changes}"
             grep -nE '^[[:space:]]*(DEFAULT|LABEL|APPEND|set default|menuentry|linux)' "${c}" | sed 's/^/    /'
         else
             rm -f "${c}.new"
@@ -284,8 +297,7 @@ fix_persistence() {
     done
     sync
     echo
-    if [[ "${kept}" == "${base}" ]]; then kept="${base}/changes"; fi
-    echo "Reboot for this to take effect.${kept:+ Every non-'fresh' label now mounts ${kept}.}"
+    echo "Reboot for this to take effect."
     return ${rc}
 }
 
@@ -480,7 +492,8 @@ EOF
 
     # On FAT32 the changes are a filesystem in a file, mounted by its top directory, and aufs
     # in the kernel of 2.9 refuses the one of an ext4: that ends in a rescue shell
-    if [[ "${iso_kernel}" == "boot/syslinux" && "$(blkid -p -s TYPE -o value "${porteux_root}/changes.dat" 2>/dev/null || true)" == ext* ]]; then
+    # The blkid of busybox ignores the options and prints a whole line
+    if [[ "${iso_kernel}" == "boot/syslinux" && "$(blkid -p -s TYPE -o value "${porteux_root}/changes.dat" 2>/dev/null || true)" =~ (^|TYPE=\")ext[234](\"|$) ]]; then
         echo "ERR: ${porteux_root}/changes.dat holds an ext4, and PorteuX 2.x does not start with one. Take an ISO of 3.0 or later. Nothing has been changed." >&2; exit 1
     fi
 

@@ -159,7 +159,8 @@ printf '#!/bin/sh\ncase "$*" in *changes.dat) echo "${DAT:-}" ;; esac\n' > "${B}
 _dat() { _system 3 "$2"; echo x > "${M}/zz2/porteux/changes.dat"; DAT="$1" _upgrade; }
 assert_eq "to 2.x with an ext4 in changes.dat: refused, nothing has changed" "1 ${OLD_BASE}" "$(_dat ext4 2) $(_base)"
 assert_eq "…and it says why" 1 "$(grep -c 'changes.dat' "${T}/out" || true)"
-assert_eq "…to 3.0, and with an xfs: goes on" "0 0" "$(_dat ext4 3) $(_dat xfs 2)"
+assert_eq "…also with the blkid of busybox, which prints a whole line" "1" "$(_dat 'x: LABEL="changes" UUID="1" TYPE="ext4"' 2)"
+assert_eq "…to 3.0, and with an xfs: goes on" "0 0 0" "$(_dat ext4 3) $(_dat xfs 2) $(_dat '/mnt/ext4/x: TYPE="xfs"' 2)"
 
 echo "=== The ISO from the release ==="
 # _from_net <sha256 in the list of files, or null> — without --iso; the file comes from a curl stub, and what
