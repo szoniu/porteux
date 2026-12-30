@@ -241,14 +241,19 @@ Co robi:
 - podmienia `000`–`003` + `vmlinuz`/`initrd` i mikrokod (+ `EFI/BOOT`), **zostawia `/porteux/changes` (Twoje dane), `/porteux/modules` i `/porteux/optional`**, zachowuje Twój `porteux.cfg` (czyli `DEFAULT`, `changes=`, `login=`),
 - backup starej bazy i plików bootowych → `/porteux/.upgrade-backup-<data>`, a na końcu wypisuje gotowe polecenia **rollbacku** (drukowane także wtedy, gdy upgrade przerwie się w połowie).
 
-> **Jądro istnieje w DWÓCH kopiach.** Instalacja trzyma `vmlinuz`/`initrd` zarówno na partycji danych, jak i na ESP — i to z ESP startuje komputer. Podmiana tylko jednej kopii = stare jądro przy nowej bazie, czyli brak pasujących `/lib/modules` i system, który nie wstaje. Helper sam znajduje ESP na tym samym dysku i aktualizuje obie kopie; gdy jej nie znajdzie, **przerywa przed tknięciem czegokolwiek** i każe wskazać ją jawnie. PorteuX na innym dysku (np. pendrive, z którego startujesz) zostaje nietknięty:
+> **Jądro istnieje w DWÓCH kopiach.** Instalacja trzyma `vmlinuz`/`initrd` zarówno na partycji danych, jak i na ESP — i to z ESP startuje komputer. Podmiana tylko jednej kopii = stare jądro przy nowej bazie, czyli brak pasujących `/lib/modules` i system, który nie wstaje. Helper sam znajduje ESP na tym samym dysku i aktualizuje obie kopie; gdy nie ma pewności, że zna wszystkie, **przerywa przed tknięciem czegokolwiek** i każe wskazać ją jawnie. PorteuX na innym dysku (np. pendrive, z którego startujesz) zostaje nietknięty:
 >
 > ```bash
 > sudo porteux-update-modules --upgrade-base --esp /mnt/<esp>   # ESP zamontowany ręcznie
 > sudo porteux-update-modules --upgrade-base --no-esp           # jądro jest tylko w jednym miejscu
 > ```
 
-**Z 2.x na 3.0:** wydanie 3.0 trzyma jądro w `boot/porteux` i startuje GRUB-em. Po aktualizacji instalacja zostaje przy swoim syslinuksie i `boot/syslinux`, tylko z nowym jądrem, więc menu i ustawienia się nie zmieniają. Najpierw pobierz nowy helper (polecenie wyżej): starszy podmieniłby program rozruchowy na taki, który nie znajdzie jądra.
+**Z 2.x na 3.0:** wydanie 3.0 trzyma jądro w `boot/porteux` i startuje GRUB-em. Po aktualizacji instalacja zostaje przy swoim syslinuksie i `boot/syslinux`, tylko z nowym jądrem, więc menu i ustawienia się nie zmieniają. Helper założony razem z systemem tego jeszcze nie umie. Pobierz nowy i uruchamiaj jego, także w sposobie 2 niżej:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/szoniu/porteux/main/scripts/porteux-update-modules.sh -o /tmp/helper.sh
+sudo bash /tmp/helper.sh --upgrade-base        # z innego medium: z --base-dir jak niżej
+```
 
 **⚠️ Najważniejsze — skąd to odpalić.** Nie nadpiszesz bazy, która jest właśnie w użyciu (moduły `.xzm` działającego systemu są loop-montowane). Helper sprawdza to przez `losetup` i **odmówi na żywym systemie**. Dwa bezpieczne sposoby — **żaden to nie reinstalacja**:
 

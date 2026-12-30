@@ -314,13 +314,21 @@ _kernel_dirs() {
 _device_of() {
     local dev mnt found="" at=""
     while read -r dev mnt _; do
+        printf -v mnt '%b' "${mnt//\\/\\0}"    # a space is written as \040
         if [[ "$1/" == "${mnt%/}/"* && ${#mnt} -ge ${#at} ]]; then found="${dev}" at="${mnt}"; fi
     done < "${PROC_MOUNTS:-/proc/mounts}"
     echo "${found}"
 }
 
-# _disk_of <path> — name of the disk it lies on; nothing when that is not known
-_disk_of() { lsblk -no PKNAME "$(_device_of "$1")" 2>/dev/null | head -n1 || true; }
+# _disk_of <path> — the disk it lies on; nothing when that cannot be found out
+_disk_of() {
+    local dev parent
+    dev="$(_device_of "$1")"
+    parent="$(lsblk -no PKNAME "${dev}" 2>/dev/null)" || return 0
+    parent="${parent%%$'\n'*}"
+    # Without a partition table the filesystem is on the disk itself
+    if [[ -n "${parent}" ]]; then echo "/dev/${parent}"; else echo "${dev}"; fi
+}
 
 # _copy_kernel <from> <to> — kernel, initrd and microcode; never the boot settings
 _copy_kernel() {
@@ -448,40 +456,50 @@ EOF
     # on another disk belongs to another PorteuX, whose base stays as it is. An ESP
     # with no kernel of PorteuX on it is somebody else's.
     local -a boot_roots=("${media}")
-    local c r disk
+    local c r disk elsewhere=""
+    # _add_root <directory> — once each; 1 when it is there already
+    _add_root() {
+        local known
+        for known in "${boot_roots[@]}"; do if [[ "${known}" == "$1" ]]; then return 1; fi; done
+        boot_roots+=("$1")
+    }
     disk="$(_disk_of "${media}")"
     for c in "${ESP_PATHS[@]+"${ESP_PATHS[@]}"}"; do
         r="$(cd "${c}" 2>/dev/null && pwd -P)" || { echo "ERR: --esp ${c} is not a directory" >&2; exit 1; }
         [[ -n "$(_kernel_dirs "${r}")" ]] || { echo "ERR: --esp ${c} has no kernel of PorteuX on it. Nothing has been changed." >&2; exit 1; }
-        case " ${boot_roots[*]} " in *" ${r} "*) ;; *) boot_roots+=("${r}") ;; esac
+        _add_root "${r}" || true
     done
     for c in "${media}/boot/efi" /boot/efi "${MNT_DIR:-/mnt}"/*/boot/efi "${MNT_DIR:-/mnt}"/*; do
         [[ -d "${c}" && -n "$(_kernel_dirs "${c}")" ]] || continue
         r="$(cd "${c}" && pwd -P)"
-        case " ${boot_roots[*]} " in *" ${r} "*) continue ;; esac
         # The ISO or the medium this was started from
         [[ "${r}" != "$(cd "${_iso_mnt}" && pwd -P)" ]] || continue
-        if [[ "$(_disk_of "${r}")" != "${disk}" ]]; then
-            echo "NOTE: ${r} has a kernel of PorteuX too, but on another disk — left alone. If this installation starts from it: --esp ${r}"
-            continue
+        if [[ -n "${disk}" && "$(_disk_of "${r}")" == "${disk}" ]]; then
+            _add_root "${r}" || true
+        elif [[ " ${boot_roots[*]} " != *" ${r} "* && "${elsewhere}" != *" ${r}"$'\n'* ]]; then
+            elsewhere+="       --esp ${r}"$'\n'
         fi
-        boot_roots+=("${r}")
     done
+    if [[ -n "${elsewhere}" ]]; then
+        echo "NOTE: a kernel of PorteuX is also on another disk, left alone. Only if this installation starts from it:"
+        printf '%s' "${elsewhere}"
+    fi
 
     if [[ ${#boot_roots[@]} -eq 1 && ${NO_ESP} -ne 1 && ${FORCE} -ne 1 ]]; then
-        # In BIOS mode there may really be none, unless that disk has a FAT partition
-        local fat="" part type
+        # In BIOS mode there may really be only one: then the FAT partition of that disk is
+        # mounted and has no kernel on it, or there is no such partition.
+        local unseen="" part type
         while read -r part type; do
-            if [[ "${type}" == "vfat" && "${part}" != "$(_device_of "${media}")" ]]; then fat+="${fat:+ }${part}"; fi
-        done < <(lsblk -nrpo NAME,FSTYPE "/dev/${disk}" 2>/dev/null || true)
-        if [[ -d "${EFI_DIR:-/sys/firmware/efi}" || -n "${fat}" ]]; then
+            if [[ "${type}" == "vfat" ]] && ! grep -q "^${part} " "${PROC_MOUNTS:-/proc/mounts}"; then unseen+=" ${part}"; fi
+        done < <(lsblk -nrpo NAME,FSTYPE "${disk:-/dev/null}" 2>/dev/null || true)
+        if [[ -d "${EFI_DIR:-/sys/firmware/efi}" || -z "${disk}" || -n "${unseen}" || -n "${elsewhere}" ]]; then
             cat >&2 <<EOF
 ERR: no second copy of the boot files was found besides ${media}.
-     The computer loads vmlinuz/initrd from the FAT partition (ESP)${fat:+, here probably ${fat}},
-     so upgrading only ${media} would leave the OLD kernel driving the NEW
-     base — an unbootable system. Nothing has been changed yet. Do one of:
-       - mount the ESP and point at it:  --esp /mnt/<esp>
-       - mount it anywhere under /mnt and re-run (it is auto-detected)
+     The computer usually loads vmlinuz/initrd from the FAT partition (ESP), so
+     upgrading only ${media} could leave the OLD kernel driving the NEW base — an
+     unbootable system. Nothing has been changed yet. Do one of:
+       - mount the ESP anywhere under /mnt and re-run${unseen:+ (not mounted:${unseen})}
+       - point at it:  --esp /mnt/<esp>
        - if this install really has only one copy:  --no-esp
 EOF
             exit 1
@@ -509,7 +527,7 @@ EOF
 
     # Per-medium backup of the boot files, BEFORE anything is overwritten. Each copy
     # gets a line of the rollback, so that one can only name what is really there.
-    local kdir i=0
+    local kdir i=0 base_moved=0
     local -a undo=()
     for r in "${boot_roots[@]}"; do
         for kdir in $(_kernel_dirs "${r}"); do
@@ -519,12 +537,12 @@ EOF
                 echo "ERR: could not back up ${r}/${kdir}/vmlinuz — refusing to upgrade without a rollback." >&2
                 exit 1
             fi
-            undo+=("cp -rL ${bak}/boot-${i}/${kdir}/. ${r}/${kdir}/")
+            undo+=("$(printf 'cp -rL %q/. %q/' "${bak}/boot-${i}/${kdir}" "${r}/${kdir}")")
         done
         if [[ -d "${r}/EFI/BOOT" ]]; then
             mkdir -p "${bak}/boot-${i}/EFI/BOOT"
             cp -rL "${r}/EFI/BOOT/." "${bak}/boot-${i}/EFI/BOOT/"
-            undo+=("cp -rL ${bak}/boot-${i}/EFI/BOOT/. ${r}/EFI/BOOT/")
+            undo+=("$(printf 'cp -rL %q/. %q/' "${bak}/boot-${i}/EFI/BOOT" "${r}/EFI/BOOT")")
         fi
         i=$((i+1))
     done
@@ -534,8 +552,9 @@ EOF
     _ub_rollback_hint() {
         echo
         echo "ROLLBACK (restores the previous base and boot files):"
-        echo "  rm -f ${BASE_MODULES_DIR}/000-*.xzm ${BASE_MODULES_DIR}/001-*.xzm ${BASE_MODULES_DIR}/002-*.xzm ${BASE_MODULES_DIR}/003-*.xzm"
-        echo "  mv ${bak}/modules/*.xzm ${BASE_MODULES_DIR}/"
+        # Until all of the old base is in the backup, what is in base/ is still the old one
+        if [[ ${base_moved} -eq 1 ]]; then printf '  rm -f %q/00[0-3]-*.xzm\n' "${BASE_MODULES_DIR}"; fi
+        printf '  mv %q/modules/*.xzm %q/\n' "${bak}" "${BASE_MODULES_DIR}"
         printf '  %s\n' "${undo[@]}"
         echo "  sync"
     }
@@ -546,6 +565,7 @@ EOF
              "${BASE_MODULES_DIR}"/002-*.xzm "${BASE_MODULES_DIR}"/003-*.xzm; do
         if [[ -e "$f" ]]; then mv "$f" "${bak}/modules/"; fi
     done
+    base_moved=1
 
     # ---- install the new base + boot ------------------------------------------
     echo "Installing new base modules ..."
