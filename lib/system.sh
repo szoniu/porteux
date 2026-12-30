@@ -31,8 +31,55 @@ system_configure() {
     system_set_term_fallback "${config_root}"
     system_set_polkit_wheel_admin "${config_root}"
     system_set_sudoers_wheel "${config_root}"
+    system_set_swap_file "${config_root}"
 
     einfo "System configuration complete"
+}
+
+# system_set_swap_file — The swap file, and what turns it on at every start
+#
+# The file lies on the partition itself, next to /porteux. In the running system that
+# partition is mounted under /mnt by a name that depends on the order of disks, so it is
+# looked for by its UUID.
+system_set_swap_file() {
+    local root="$1" target="${MOUNTPOINT:?MOUNTPOINT not set}"
+    [[ "${SWAP_TYPE:-none}" == "file" ]] || return 0
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then
+        ewarn "Without persistence nothing can turn a swap file on, so none is made"
+        return 0
+    fi
+
+    local file="${target}/swapfile" size="${SWAP_SIZE_MIB:-${SWAP_DEFAULT_SIZE_MIB}}" uuid
+    uuid=$(get_uuid "${ROOT_PARTITION:-}") || uuid=""
+    if [[ -z "${uuid}" ]]; then ewarn "The root partition has no UUID, so no swap file is made"; return 0; fi
+    # From an interrupted run: perhaps only half of it
+    rm -f "${file}"
+    if [[ "$(findmnt -nro FSTYPE "${target}" 2>/dev/null | tail -1)" == "btrfs" ]]; then
+        try "Creating a swap file of ${size} MiB" btrfs filesystem mkswapfile --size "${size}m" "${file}"
+    else
+        install -m 0600 /dev/null "${file}"
+        try "Creating a swap file of ${size} MiB" dd if=/dev/zero of="${file}" bs=1M count="${size}"
+        try "Formatting the swap file" mkswap "${file}"
+    fi
+
+    mkdir -p "${root}/usr/local/sbin" "${root}/etc/rc.d"
+    cat > "${root}/usr/local/sbin/porteux-swapfile" <<SWAPEOF
+#!/bin/sh
+# Made by the PorteuX installer: turns on the swap file on the partition PorteuX is on
+dev=\$(/sbin/blkid -U ${uuid}) || exit 1
+dir=\$(awk -v d="\$dev" '\$1 == d { print \$2; exit }' /proc/mounts)
+[ -n "\$dir" ] && [ -f "\$dir/swapfile" ] && exec /sbin/swapon "\$dir/swapfile"
+SWAPEOF
+    chmod 0755 "${root}/usr/local/sbin/porteux-swapfile"
+    local rc_local="${root}/etc/rc.d/rc.local"
+    if [[ ! -f "${rc_local}" ]]; then
+        printf '#!/bin/sh\n# rc.local — executed at the end of each multiuser runlevel\n' > "${rc_local}"
+        chmod 0755 "${rc_local}"
+    fi
+    if ! grep "porteux-swapfile" "${rc_local}" >/dev/null; then
+        printf '\n# PorteuX installer: swap file\n[ -x /usr/local/sbin/porteux-swapfile ] && /usr/local/sbin/porteux-swapfile\n' >> "${rc_local}"
+    fi
+    einfo "Swap file of ${size} MiB, turned on at every start"
 }
 
 # system_set_sudoers_wheel — Let members of the wheel group run sudo with their
