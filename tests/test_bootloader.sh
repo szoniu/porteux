@@ -173,10 +173,26 @@ printf '#!/bin/sh\necho "${3%%%%[0-9]*}"\n' > "${T}/fb/lsblk"; chmod +x "${T}/fb
 # _fixed <kind of the data partition> — its ESP is zz1; a FAT32 stick, yy1, is there too
 _fixed() {
     printf '%s\n' "/dev/zz1 ${T}/m/zz1 vfat rw 0 0" "/dev/zz2 ${T}/m/zz2 $1 rw 0 0" "/dev/yy1 ${T}/m/yy1 vfat rw 0 0" > "${T}/fatmounts"; _grub_cfg > "${T}/m/zz1/boot/grub/grub.cfg"
-    PATH="${T}/fb:${PATH}" ALLOW_NONROOT_FIX=1 PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${T}/m/zz1/boot/grub/grub.cfg" > /dev/null 2>&1 || true
+    PATH="${T}/fb:${PATH}" ALLOW_NONROOT_FIX=1 PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${T}/m/zz1/boot/grub/grub.cfg" > "${T}/fixed" 2>&1 || true
     _args "${T}/m/zz1/boot/grub/grub.cfg" "Copy To RAM"
 }
-assert_eq "--fix-persistence on a FAT32 installation: the same" "changes=EXIT:/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed vfat)"
+# A folder on FAT32 cannot hold the changes: there they are in a file (porteux#5)
+echo x > "${T}/m/zz2/porteux/changes.dat"
+assert_eq "--fix-persistence on a FAT32 installation: the file with the changes" "changes=/porteux/changes.dat copy2ram kvm.enable_virt_at_load=0" "$(_fixed vfat)"
+assert_eq "…and it says so" "1 0" "$(grep -c 'label has changes=/porteux/changes.dat$' "${T}/fixed" || true) $(grep -c 'no /porteux/changes.dat' "${T}/fixed" || true)"
+assert_eq "…a file like that next to an ext4 installation is not used" "changes=/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed ext4)"
+# Only the ESP is mounted: whether the data is on FAT32 cannot be seen, but the config says it
+_esp_only() { _grub_cfg | sed "s|EXIT:/porteux|$1|" > "${T}/m/zz1/boot/grub/grub.cfg"; echo "/dev/zz1 ${T}/m/zz1 vfat rw 0 0" > "${T}/fatmounts"
+    PATH="${T}/fb:${PATH}" ALLOW_NONROOT_FIX=1 PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${T}/m/zz1/boot/grub/grub.cfg" > "${T}/fixed" 2>&1 || true
+    echo "$(_args "${T}/m/zz1/boot/grub/grub.cfg" "Copy To RAM") $(grep -c 'is not mounted' "${T}/fixed" || true)"; }
+assert_eq "…the data partition is not mounted: a file named by one entry goes for all" "changes=/porteux/changes.dat copy2ram kvm.enable_virt_at_load=0 0" "$(_esp_only /porteux/changes.dat)"
+assert_eq "…and nothing names one: a folder, but it says what it could not see" "changes=/porteux copy2ram kvm.enable_virt_at_load=0 1" "$(_esp_only EXIT:/porteux)"
+mkdir -p "${T}/m/my disk"; mv "${T}/m/zz2/porteux" "${T}/m/my disk/porteux"; _grub_cfg > "${T}/m/zz1/boot/grub/grub.cfg"; printf '%s\n' "/dev/zz1 ${T}/m/zz1 vfat rw 0 0" "/dev/zz2 ${T}/m/my\\040disk vfat rw 0 0" > "${T}/fatmounts"
+PATH="${T}/fb:${PATH}" ALLOW_NONROOT_FIX=1 PROC_MOUNTS="${T}/fatmounts" bash "${SCRIPT_DIR}/scripts/porteux-update-modules.sh" --fix-persistence --cfg "${T}/m/zz1/boot/grub/grub.cfg" > /dev/null 2>&1 || true
+assert_eq "…mounted under a name with a space" "changes=/porteux/changes.dat copy2ram kvm.enable_virt_at_load=0" "$(_args "${T}/m/zz1/boot/grub/grub.cfg" "Copy To RAM")"
+mv "${T}/m/my disk/porteux" "${T}/m/zz2/porteux"
+rm "${T}/m/zz2/porteux/changes.dat"
+assert_eq "…without the file nothing can be kept, and that is said" "changes=EXIT:/porteux copy2ram kvm.enable_virt_at_load=0 1 0" "$(_fixed vfat) $(grep -c 'no /porteux/changes.dat' "${T}/fixed" || true) $(grep -c 'label has changes=/porteux' "${T}/fixed" || true)"
 assert_eq "…a FAT32 stick next to an ext4 installation changes nothing" "changes=/porteux copy2ram kvm.enable_virt_at_load=0" "$(_fixed ext4)"
 FILESYSTEM=fat32; _install 3; unset FILESYSTEM
 assert_eq "FAT32 cannot hold a folder of changes: they are in a file" "changes=/porteux/changes.dat login=jan kvm.enable_virt_at_load=0" "$(_args "${P}" graphical)"

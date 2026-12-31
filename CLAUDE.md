@@ -283,7 +283,7 @@ swaps. The helper covers three scopes:
 |---|---|---|
 | default / `--download` | optional, date-stamped release assets (`05-devel`, `08-multilanguage`, `0050-multilib-lite`) | scans `/porteux/modules` AND `/porteux/optional`, replaces each module in place |
 | `--upgrade-base` | full release bump (2.7 → 2.8): `000`–`003` + kernel/initrd + `EFI/BOOT` from a fresh ISO | `/porteux/base`, keeping `changes/`, `modules/`, `optional/` and the local `porteux.cfg`; old base backed up to `/porteux/.upgrade-backup-<stamp>` |
-| `--fix-persistence` | rescue: re-adds `changes=`/`login=` to every non-`fresh` boot label in every `porteux.cfg` it finds | rewrites the cfg files, `.bak-<stamp>` next to each (never installs an empty/label-less result) |
+| `--fix-persistence` | rescue: re-adds `changes=`/`login=` to every non-`fresh` boot label in every `porteux.cfg` it finds; on FAT32 `changes=` names `/porteux/changes.dat` | rewrites the cfg files, `.bak-<stamp>` next to each (never installs an empty/label-less result) |
 
 Base modules are NOT published as standalone release assets — they exist only
 inside the ISO, which is why a version bump needs `--upgrade-base` and a ~1 GB

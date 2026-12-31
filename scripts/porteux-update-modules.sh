@@ -4,7 +4,8 @@
 # Three scopes:
 #   (default)          check OPTIONAL .xzm modules; --download to fetch & replace
 #   --upgrade-base     full BASE upgrade (kernel/core/gui/desktop) from the ISO,
-#                      keeping /porteux/changes (persistence) and /porteux/optional
+#                      keeping /porteux/changes (persistence; on FAT32 changes.dat)
+#                      and /porteux/optional
 #   --fix-persistence  repair boot labels that lost `changes=` (rescue mode; no
 #                      module is touched)
 #
@@ -39,7 +40,7 @@
 # base not held open). Override with --force only if you understand the risk.
 #
 # NOTE ON copy2ram: `copy2ram` alone is NOT enough — the boot label must ALSO
-# carry `changes=/porteux`, otherwise the session comes up without your overlay
+# carry `changes=/porteux` (on FAT32 `changes=/porteux/changes.dat`), otherwise the session comes up without your overlay
 # (no user accounts, and this very script is missing from /usr/local/bin). The
 # installer writes changes= onto every persistent label; an older install may
 # have it on the default label only — that is what --fix-persistence repairs.
@@ -160,23 +161,28 @@ esac
 # /usr/local/bin. A boot label without `changes=` starts a session where none of
 # that exists. Upstream ships `changes=` on the `graphical` label only, so a boot
 # menu entry like `Copy To RAM` silently drops the overlay.
-# _data_on_fat32 — Is the installation that boot config $1 belongs to on FAT32?
-# The config lies on the data partition or on the ESP of the same disk. $2 — /porteux
-_data_on_fat32() {
+# _fat32_data — Where the installation that boot config $1 belongs to is mounted, if it is on
+# FAT32. The config lies on the data partition or on the ESP of the same disk. $2 — /porteux
+# Returns 1 when it is on something else, 2 when it is not mounted, so nobody can tell.
+_fat32_data() {
     local dev mnt type cdev="" cmnt="" disk
     while read -r dev mnt type _; do
+        printf -v mnt '%b' "${mnt//\\/\\0}"    # a space is written as \040
         if [[ "$1" == "${mnt%/}"/* && ${#mnt} -gt ${#cmnt} ]]; then cdev="${dev}" cmnt="${mnt}"; fi
     done < "${PROC_MOUNTS:-/proc/mounts}"
-    [[ -n "${cdev}" ]] || return 1
+    [[ -n "${cdev}" ]] || return 2
     disk="$(lsblk -no PKNAME "${cdev}" 2>/dev/null | head -n1 || true)"
+    local rc=2
     while read -r dev mnt type _; do
+        printf -v mnt '%b' "${mnt//\\/\\0}"
         [[ -d "${mnt%/}$2/base" ]] || continue
         if [[ "${mnt}" != "${cmnt}" ]]; then
             [[ -n "${disk}" && "$(lsblk -no PKNAME "${dev}" 2>/dev/null | head -n1 || true)" == "${disk}" ]] || continue
         fi
-        if [[ "${type}" == "vfat" ]]; then return 0; fi
+        if [[ "${type}" == "vfat" ]]; then printf '%s\n' "${mnt%/}"; return 0; fi
+        rc=1
     done < "${PROC_MOUNTS:-/proc/mounts}"
-    return 1
+    return "${rc}"
 }
 
 fix_persistence() {
@@ -221,12 +227,28 @@ fix_persistence() {
     # unset means "leave whatever login= the labels already carry".
     local login_param=""
     [[ -n "${LOGIN_USER:-}" ]] && login_param="login=${LOGIN_USER}"
-    local changes
+    local changes data seen
     local rc=0
     for c in "${cfgs[@]}"; do
-        # A folder on FAT32 cannot hold the changes: the installer leaves EXIT: there
+        # A folder on FAT32 cannot hold the changes, PorteuX refuses it at the start: there
+        # the installer has put them into a file. Without that one, as upstream has it.
         changes="changes=${base}"
-        if _data_on_fat32 "${c}" "${base}"; then changes="changes=EXIT:${base}"; fi
+        seen=0
+        data="$(_fat32_data "${c}" "${base}")" || seen=$?
+        if [[ ${seen} -eq 2 ]]; then
+            # A config that names the file is from such an installation
+            if grep -qE "changes=${base}/changes\.dat([[:space:]]|\$)" "${c}"; then
+                changes="changes=${base}/changes.dat"
+            else
+                echo "NOTE: the partition with ${base} is not mounted, so it is taken for a Linux filesystem. If it is FAT32, mount it and run this again: its changes are in ${base}/changes.dat." >&2
+            fi
+        elif [[ ${seen} -eq 0 ]]; then
+            changes="changes=${base}/changes.dat"
+            if [[ ! -f "${data}${base}/changes.dat" ]]; then
+                changes="changes=EXIT:${base}"
+                echo "WARN: ${data} is FAT32 and has no ${base}/changes.dat, so this installation keeps nothing after a restart. Install again to get one, or take ext4." >&2
+            fi
+        fi
         # cp -f, never cp -a: the ESP copy lives on FAT32, where --preserve=all
         # fails with "Operation not permitted".
         if ! cp -f "${c}" "${c}.bak-$(date +%Y%m%d-%H%M%S)"; then
@@ -265,7 +287,7 @@ fix_persistence() {
         if [[ -s "${c}.new" ]] && grep -qE '^[[:space:]]*(LABEL|menuentry)' "${c}.new"; then
             cat "${c}.new" > "${c}"
             rm -f "${c}.new"
-            echo "fixed: ${c}  (backup: ${c}.bak-*)"
+            echo "fixed: ${c}  (backup: ${c}.bak-*), every non-'fresh' label has ${changes}"
             grep -nE '^[[:space:]]*(DEFAULT|LABEL|APPEND|set default|menuentry|linux)' "${c}" | sed 's/^/    /'
         else
             rm -f "${c}.new"
@@ -275,7 +297,7 @@ fix_persistence() {
     done
     sync
     echo
-    echo "Reboot for this to take effect. Every non-'fresh' label now mounts ${base}/changes."
+    echo "Reboot for this to take effect."
     return ${rc}
 }
 
@@ -408,7 +430,7 @@ ERR: the base modules under ${BASE_MODULES_DIR} are loop-mounted / in use (or ca
        - reboot the current system with the 'copy2ram' cheatcode ADDED to your own
          boot label (Esc → highlight your entry → Tab → append " copy2ram"); do
          NOT pick the stock "Copy To RAM" menu entry unless it carries
-         changes=/porteux, or the session comes up without your overlay, or
+         changes=, or the session comes up without your overlay, or
        - re-run with --force if you understand the risk.
 EOF
         exit 1
@@ -467,6 +489,13 @@ EOF
     local iso_kernel
     read -r iso_kernel <<< "$(_kernel_dirs "${_iso_mnt}")" || true
     [[ -n "${iso_kernel}" ]] || { echo "ERR: no kernel under ${_iso_mnt}/{${KERNEL_DIRS// /,}} — not a PorteuX ISO? Nothing has been changed." >&2; exit 1; }
+
+    # On FAT32 the changes are a filesystem in a file, mounted by its top directory, and aufs
+    # in the kernel of 2.9 refuses the one of an ext4: that ends in a rescue shell
+    # The blkid of busybox ignores the options and prints a whole line
+    if [[ "${iso_kernel}" == "boot/syslinux" && "$(blkid -p -s TYPE -o value "${porteux_root}/changes.dat" 2>/dev/null || true)" =~ (^|TYPE=\")ext[234](\"|$) ]]; then
+        echo "ERR: ${porteux_root}/changes.dat holds an ext4, and PorteuX 2.x does not start with one. Take an ISO of 3.0 or later. Nothing has been changed." >&2; exit 1
+    fi
 
     # ---- which media carry boot files -----------------------------------------
     # The installer keeps a SECOND copy of the kernel: it copies the boot files onto
@@ -652,7 +681,7 @@ EOF
 
     cat <<EOF
 
-Base upgraded for variant '${variant}'. Kept: /porteux/changes (persistence),
+Base upgraded for variant '${variant}'. Kept: the changes (persistence),
 /porteux/modules and /porteux/optional. Boot files refreshed on: ${boot_roots[*]}
 Reboot to load the new base.
 EOF
