@@ -22,7 +22,10 @@ LEFT='$6$testleft$9JZ5C.bsxte8MRln4em5rjVt0X8509vWy6p0KeU3.xDFDvGKH0nHlsn5EMzklc
 USERNAME=jan USER_GROUPS="audio,video" ENABLE_SSH=no
 # What runs at the first start of the installed system
 system_create_users >/dev/null 2>&1
-phase() { rm -f /etc/.porteux-installer-firstboot-done; sh "$(find /tmp/target -name rc.porteux-setup)"; }
+phase() {
+    rm -f /etc/.porteux-installer-firstboot-done; cp -p "$(find /tmp/target -name .porteux-installer-accounts)" /etc/
+    sh "$(find /tmp/target -name rc.porteux-setup)"
+}
 extra() { find /etc -maxdepth 1 \( -name 'shadow*' -o -name 'passwd*' -o -name 'group*' -o -name 'gshadow*' -o -name 'subuid*' -o -name 'subgid*' \) | sed 's|/etc/||' | grep -vxE '(shadow|passwd|group|gshadow|subuid|subgid)-?' | LC_ALL=C sort | paste -sd' ' - || true; }
 mkdir -p /etc/skel/.config; echo setting > /etc/skel/.config/file
 
@@ -54,4 +57,6 @@ check "the other groups, too" "audio video" "$(id -nG jan | tr ' ' '\n' | grep -
 check "the home directory, his own, with the settings" "jan:jan setting jan" "$(stat -c '%U:%G' /home/jan) $(cat /home/jan/.config/file) $(stat -c %U /home/jan/.config/file)"
 check "the password" "${USER_PASSWORD_HASH}" "$(sed -n 's/^jan:\([^:]*\):.*/\1/p' /etc/shadow)"
 check "nothing else is left" "" "$(extra)"
+check "the password of root" "${ROOT_PASSWORD_HASH}" "$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)"
+check "the hashes are nowhere but in shadow (porteux#4)" "/etc/shadow /etc/shadow-" "$(grep -rlF -e '$6$testjan' -e '$6$testroot' /etc /var/log 2>/dev/null | LC_ALL=C sort | paste -sd' ' -)"
 if [[ ${BAD} -eq 0 ]]; then echo "ALL PASSED"; else tail -15 "${LOG_FILE}"; echo "FAILED"; exit 1; fi

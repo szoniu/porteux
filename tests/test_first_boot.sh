@@ -20,6 +20,7 @@ assert_eq() {
 _configure_autologin() { :; }
 ROOT_PASSWORD_HASH='$6$a$ROOT' USERNAME=jan USER_PASSWORD_HASH='$6$a$JAN' USER_GROUPS=wheel,nosuch system_create_users >/dev/null 2>&1
 script=$(find "${MOUNTPOINT}" -name rc.porteux-setup)
+hashes=$(find "${MOUNTPOINT}" -name .porteux-installer-accounts)
 assert_eq "a script sh can read" "0" "$(rc=0; sh -n "${script}" || rc=$?; echo "${rc}")"
 R="${T}/r"; B="${T}/bin"; mkdir -p "${B}"
 sed "s|/usr/s\\?bin/|${B}/|g; s|/etc/|${R}/etc/|g; s|/var/|${R}/var/|g; s|^PATH=.*|PATH=${B}:${PATH}|" "${script}" > "${T}/script"
@@ -27,10 +28,13 @@ stub() { printf '#!/bin/sh\n%s\n' "$2" > "${B}/$1"; chmod +x "${B}/$1"; }
 stub id 'case "$1" in -u) [ -n "$THERE" ] || exit 1; echo "$THERE" ;; -g) echo 1000 ;; esac'
 stub getent 'case "$1 $2" in "group wheel") ;; "group 1000") [ -z "$NO_GROUP" ] ;; "passwd jan") echo "jan:x:1000:1000::$HOME_AT:/bin/bash" ;; *) exit 2 ;; esac'
 for c in useradd usermod groupadd chown; do stub "$c" "echo $c \"\$*\" >> ${T}/calls"; done
-stub chpasswd "echo \"chpasswd \$(cut -d: -f1)\" >> ${T}/calls"
+# NO_PASSWORD: whose cannot be set
+stub chpasswd "who=\$(cut -d: -f1); echo \"chpasswd \$who\" >> ${T}/calls; [ \"\$who\" != \"\$NO_PASSWORD\" ]"
 # _start [uid of the account that is there] — one start of the computer
-_start() { : > "${T}/calls"; THERE="${1:-}" HOME_AT="${R}/home/jan" NO_GROUP="${NO_GROUP:-}" sh "${T}/script"; sed "s|${R}||g" "${T}/calls" | paste -sd'|'; }
-_fresh() { rm -rf "${R}"; mkdir -p "${R}"/{etc/skel,var/log}; echo setting > "${R}/etc/skel/.bashrc"; }
+_start() { : > "${T}/calls"; THERE="${1:-}" HOME_AT="${R}/home/jan" NO_GROUP="${NO_GROUP:-}" NO_PASSWORD="${NO_PASSWORD:-}" sh "${T}/script"; sed "s|${R}||g" "${T}/calls" | paste -sd'|'; }
+_fresh() { rm -rf "${R}"; mkdir -p "${R}"/{etc/skel,var/log}; echo setting > "${R}/etc/skel/.bashrc"; if [[ -n "${hashes}" ]]; then cp -p "${hashes}" "${R}/etc/"; fi; }
+# _secrets — files of the installed system that have a hash in them
+_secrets() { grep -rlF '$6$' "${R}" "${T}/script" 2>/dev/null | sed "s|${R}||; s|${T}/||" | LC_ALL=C sort | paste -sd' ' - || true; }
 
 echo "=== The first start ==="
 _fresh
@@ -55,6 +59,43 @@ _fresh
 assert_eq "an account of the system by that name is not taken over, and gets no password" "chpasswd root" "$(_start 33)"
 
 echo ""
+echo "=== The hashes of the passwords (porteux#4) ==="
+_mode() { command ls -l "$1" | cut -c2-10; }
+assert_eq "nobody but root reads them" "rw-------" "$(_mode "${hashes:-/dev/null}")"
+assert_eq "…nor the script" "rwx------" "$(_mode "${script}")"
+# With the usual umask, from the very first moment: the disk can be looked at while it is being installed
+assert_eq "…they were never open to others" "" "$(
+    rm -rf "${T}/mnt2"; umask 022; MOUNTPOINT="${T}/mnt2"; chmod() { :; }
+    ROOT_PASSWORD_HASH='$6$a$ROOT' USERNAME=jan USER_PASSWORD_HASH='$6$a$JAN' system_create_users >/dev/null 2>&1; find "${T}/mnt2" -type f -perm /044 -exec grep -lF '$6$' {} + )"
+assert_eq "only in their file" "/etc/.porteux-installer-accounts" "$(_fresh; _secrets)"
+_fresh; _start >/dev/null; _start 1000 >/dev/null
+assert_eq "gone after the first start that has made the account" "" "$(_secrets)"
+_fresh; _start >/dev/null
+assert_eq "no account yet: they stay for the next start" "/etc/.porteux-installer-accounts" "$(_secrets)"
+_fresh; NO_PASSWORD=jan _start 1000 >/dev/null
+assert_eq "the password could not be set: they stay" "/etc/.porteux-installer-accounts" "$(_secrets)"
+assert_eq "…and it is set at the next start" "yes" "$([[ "$(_start 1000)" == *"chpasswd jan"* ]] && echo yes || echo no)"
+assert_eq "…then they go" "" "$(_secrets)"
+_fresh; NO_PASSWORD=root _start 1000 >/dev/null
+assert_eq "the same for root" "/etc/.porteux-installer-accounts" "$(_secrets)"
+_fresh; touch "${R}/etc/.porteux-installer-firstboot-done"
+assert_eq "the power went out before they were deleted: nothing is done again" "" "$(_start 1000)"
+assert_eq "…but they go" "" "$(_secrets)"
+_fresh; rm "${R}/etc/.porteux-installer-accounts"
+assert_eq "…or right after: the account is completed, no password is touched" "no" "$([[ "$(_start 1000)" == *chpasswd* ]] && echo yes || echo no)"
+assert_eq "…and that was it" "" "$(_start 1000)"
+_fresh; _start 33 >/dev/null
+assert_eq "an account of the system by that name: they go as well" "" "$(_secrets)"
+_fresh; _start 1000 >/dev/null
+assert_eq "not in the log of the first start" "0" "$(grep -cF '$6$' "${R}/var/log/porteux-installer-firstboot.log" || true)"
+# _only <variables> — installed with only one of the two passwords
+_only() { ( rm -rf "${T}/mnt3"; MOUNTPOINT="${T}/mnt3"; unset ROOT_PASSWORD_HASH USERNAME USER_PASSWORD_HASH; eval "$1"; system_create_users >/dev/null 2>&1
+    cut -d: -f1 "$(find "${T}/mnt3" -name .porteux-installer-accounts)" | paste -sd' ' - ); }
+assert_eq "only root" "root" "$(_only "ROOT_PASSWORD_HASH='\$6\$a\$ROOT'")"
+assert_eq "only the user" "jan" "$(_only "USERNAME=jan USER_PASSWORD_HASH='\$6\$a\$JAN'")"
+ROOT_PASSWORD_HASH='$6$b$NEW' USERNAME=jan USER_PASSWORD_HASH='$6$b$NEW' system_create_users >/dev/null 2>&1
+assert_eq "the phase done again by --resume: the new ones, once" "2 0" "$(grep -c 'NEW' "${hashes:-/dev/null}" || true) $(grep -cE 'ROOT|JAN' "${hashes:-/dev/null}" || true)"
+
 echo "=== Results ==="
 echo "Passed: ${PASS}"
 echo "Failed: ${FAIL}"
