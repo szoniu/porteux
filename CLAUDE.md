@@ -547,7 +547,8 @@ tail -f /tmp/porteux-installer.log
   `[[ x -le 0 ]]`, and `rc.porteux-setup`, `lang.sh` and `rc.keymap` are shell scripts root runs in the installed system. A new
   numeric variable goes on its list of sizes, one written into a script or on the kernel command line without quotes on the
   list of plain words, a new free-text one on the list of exceptions. `validate_config` asks the same function
-- `--install` without `--config` takes `/tmp/porteux-installer.conf` only when it belongs to the user running it
+- `--install` without `--config` takes `/tmp/porteux-installer.conf` only when it belongs to root or to whoever ran `sudo` or `doas`, and nobody
+  else may write to it (`require_own_config`, decided 30.12.2026). One that is not there stops it, too. After `su` nobody knows who asked: `--config`
 - Files in lib/ are NEVER executed directly — always sourced
 - **No chroot**: Unlike Void/Gentoo/Chimera installers, PorteuX never enters the installed system
 - **ISO extraction, not package installation**: The system is pre-built; we just copy it

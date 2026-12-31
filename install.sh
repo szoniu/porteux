@@ -348,9 +348,7 @@ main() {
         install)
             # A fixed name in /tmp: anybody on the live system could have put a file there,
             # with another disk to erase or a password of root they know
-            if [[ ${CONFIG_GIVEN} -eq 0 && -e "${CONFIG_FILE}" ]] && [[ ! -O "${CONFIG_FILE}" || -L "${CONFIG_FILE}" ]]; then
-                die "${CONFIG_FILE} belongs to another user or is a link. If you trust it, run ./install.sh --install --config ${CONFIG_FILE}"
-            fi
+            if [[ ${CONFIG_GIVEN} -eq 0 ]]; then require_own_config; fi
             config_load "${CONFIG_FILE}"
             deserialize_detected_oses
             init_dialog

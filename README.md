@@ -49,7 +49,7 @@ Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi ob
 ```bash
 ./install.sh              # Pełna instalacja (wizard + instalacja)
 ./install.sh --configure  # Tylko konfiguracja (generuje plik .conf)
-./install.sh --install    # Tylko instalacja (z istniejącym .conf)
+./install.sh --install    # Tylko instalacja (z istniejącym .conf; cudzy albo zapisany po su: --config PLIK)
 ./install.sh --resume     # Wznów przerwaną instalację
 ./install.sh --dry-run    # Symulacja (bez destrukcyjnych operacji)
 ```
