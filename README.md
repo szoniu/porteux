@@ -42,7 +42,7 @@ Nośnik PorteuX montuje przy starcie **wszystkie dyski do zapisu**, zanim ruszy 
 
 `noauto` nie wystarcza, pierwszy etap startu go nie sprawdza. Dyski do odczytu ogląda już instalator, a on niczego na nich nie zapisuje.
 
-Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi obok inny system, dopisuje mu `nohd from=UUID:…`: cudze dyski nie pojawiają się wtedy same w `/mnt`, montujesz je ręcznie albo z menedżera plików. Partycje samego PorteuX są tam, gdzie zawsze (`/usr/local/sbin/porteux-own-disks`). Żeby wrócić do dawnego zachowania, usuń oba parametry z `boot/grub/grub.cfg` i `boot/porteux/porteux.cfg` na partycji EFI.
+Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi obok inny system, dopisuje mu `nohd from=UUID:…`: cudze dyski nie pojawiają się wtedy same w `/mnt`, montujesz je ręcznie albo z menedżera plików. Partycje samego PorteuX są tam, gdzie zawsze (`/usr/local/sbin/porteux-own-disks`), a jego partycję wymiany włącza `/usr/local/sbin/porteux-swap-partition`. Żeby wrócić do dawnego zachowania, usuń oba parametry z `boot/grub/grub.cfg` i `boot/porteux/porteux.cfg` na partycji EFI.
 
 ## Tryby uruchomienia
 
