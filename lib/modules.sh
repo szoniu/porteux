@@ -162,13 +162,53 @@ modules_ensure_locale_support() {
 #                     Only the GNOME-family desktops use it (KDE ships kwallet).
 # iso-codes + sound-theme-freedesktop go on EVERY install (small, used across DEs);
 # gnome-keyring only on the GNOME-family variants.
+#
+# Extras: the system works without them, so one that cannot be had is left out and said at
+# the end. It used to end the installation, with the disk erased and no account made
+# (porteux#6).
 modules_ensure_desktop_deps() {
-    _seed_stock_slackware_pkg "iso-codes" "l"
-    _seed_stock_slackware_pkg "sound-theme-freedesktop" "l"
+    local pkg
+    for pkg in $(_desktop_extras); do
+        # Left out by an interrupted run, it may be there after this one
+        skipped_step_forget "${pkg}, "
+        _seed_stock_slackware_pkg "${pkg}" "l" || \
+            skipped_step_record "${pkg}, an extra package of the desktop. In PorteuX: get ${pkg}-*.txz from ${SLACKWARE_PKG_MIRROR}/l/ and run installpkg on it"
+    done
+}
 
+# _desktop_extras — Their names, for the chosen desktop
+_desktop_extras() {
+    echo iso-codes sound-theme-freedesktop
     case "${DESKTOP_VARIANT:-}" in
-        gnome|cinnamon|mate) _seed_stock_slackware_pkg "gnome-keyring" "l" ;;
+        gnome|cinnamon|mate) echo gnome-keyring ;;
     esac
+}
+
+# _tar_reads_txz — Can the tar of this medium read what is packed with xz? Asked of tar and not
+# by looking for a program: GNU tar needs xz next to it, bsdtar and the one of busybox do not.
+# The archive has one empty file in it.
+_tar_reads_txz() {
+    local file rc=0
+    # When it cannot be tried, the packages themselves will show it
+    file=$(mktemp "${TMPDIR:-/tmp}/porteux-txz.XXXXXX") || return 0
+    if base64 -d > "${file}" 2>/dev/null <<< "/Td6WFoAAAFpIt42BMA8gAwhARwAAAAAAAAAAFe7kXrgBf8ANF0AMIAzUBhoiYMB3OJuNArj0wsWKZpX7PArrmg3HXvdGYCnKsNFSpurykxVkWbjlCZJbQINAADdoZ7SAAFUgAwAAAAWkXqvPjANiwIAAAAAAVla"; then
+        tar -tf "${file}" &>/dev/null || rc=1
+    fi
+    rm -f "${file}"
+    return "${rc}"
+}
+
+# desktop_extras_problem — Why this live medium cannot add them. Nothing: it can.
+desktop_extras_problem() {
+    local why="" names
+    if ! _tar_reads_txz; then
+        why="without xz, and they are packed with it"
+    elif [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]] && ! command -v mksquashfs &>/dev/null; then
+        why="without mksquashfs, and with no saved changes there is no other place for them"
+    fi
+    if [[ -z "${why}" ]]; then return 0; fi
+    names=$(_desktop_extras | paste -sd' ' -)
+    echo "Packages of the desktop that will be left out: ${names// /, }. This live medium is ${why}."
 }
 
 # _seed_stock_slackware_pkg — Pull one stock Slackware package and wire it into the
@@ -178,6 +218,7 @@ modules_ensure_desktop_deps() {
 # Fallback when the live host lacks mksquashfs: seed files into the AUFS changes
 # overlay (only effective with PERSISTENCE_MODE=changes — warns otherwise).
 # Returns 0 on success / already-present, 1 if it couldn't be wired in.
+# Called with ||, so set -e does not work in here: what can fail has to be asked about.
 _seed_stock_slackware_pkg() {
     local pkg="$1" series="$2"
     local target="${MOUNTPOINT:?MOUNTPOINT not set}"
@@ -198,14 +239,21 @@ _seed_stock_slackware_pkg() {
         return 0
     fi
 
+    # Cut off while it was being written
+    rm -f "${modules_dir}/${pkg}"-*.xzm.new
+
     einfo "Adding ${pkg} (stock Slackware package missing from PorteuX desktop modules)"
+    if ! _tar_reads_txz; then
+        ewarn "  A live medium without xz cannot unpack it — skipping ${pkg}"
+        return 1
+    fi
 
     # Resolve the exact filename from the mirror listing — versions bump over time,
     # so they can't be hardcoded. sort -V | tail picks the newest.
     local listing pkg_file
     listing=$(curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 3 \
         "${SLACKWARE_PKG_MIRROR}/${series}/" 2>/dev/null || true)
-    pkg_file=$(printf '%s' "${listing}" | grep -oE "${pkg}-[0-9][^\"<]*\.txz" | sort -uV | tail -n1)
+    pkg_file=$(printf '%s' "${listing}" | grep -oE "${pkg}-[0-9][^\"'<>/[:space:]]*\.txz" | sort -uV | tail -n1)
 
     if [[ -z "${pkg_file}" ]]; then
         ewarn "  Could not find ${pkg} on ${SLACKWARE_PKG_MIRROR}/${series}/"
@@ -214,7 +262,10 @@ _seed_stock_slackware_pkg() {
     fi
 
     local workdir txz_path extract_dir
-    workdir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-pkg.XXXXXX")
+    if ! workdir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-pkg.XXXXXX"); then
+        ewarn "  No temporary directory (is ${TMPDIR:-/tmp} full?) — skipping ${pkg}"
+        return 1
+    fi
     txz_path="${workdir}/${pkg_file}"
     extract_dir="${workdir}/root"
     mkdir -p "${extract_dir}"
@@ -247,11 +298,15 @@ _seed_stock_slackware_pkg() {
     if command -v mksquashfs &>/dev/null; then
         # Primary path: a real auto-loading module. zstd matches PorteuX's modules.
         local xzm="${modules_dir}/${pkg_file%.txz}.xzm"
-        if mksquashfs "${extract_dir}" "${xzm}" -comp zstd -b 256K -noappend -no-progress &>/dev/null; then
+        # Under another name until it is whole: a file called .xzm is loaded at every start, and
+        # --resume takes it for the finished module
+        if mksquashfs "${extract_dir}" "${xzm}.new" -comp zstd -b 256K -noappend -no-progress &>/dev/null && \
+           { sync -f "${xzm}.new" 2>/dev/null || sync; } && mv -f "${xzm}.new" "${xzm}"; then
             einfo "  Built $(basename "${xzm}") into auto-loading modules"
             rm -rf "${workdir}"
             return 0
         fi
+        rm -f "${xzm}.new"
         ewarn "  mksquashfs failed — falling back to seeding the changes overlay"
     else
         einfo "  mksquashfs not available — seeding ${pkg} into the changes overlay"
@@ -274,7 +329,10 @@ _seed_stock_slackware_pkg() {
         rm -rf "${workdir}"
         return 0
     fi
+    # The disk is full, most likely. Half of a package would be there in the running system,
+    # and there would be no room for the account and the settings
     ewarn "  Could not seed ${pkg} into ${changes_dir}"
+    ( cd "${extract_dir}" && find . ! -type d -print0 ) | ( cd "${changes_dir}" && xargs -0 rm -f -- ) || true
     rm -rf "${workdir}"
     return 1
 }

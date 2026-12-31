@@ -307,6 +307,7 @@ bash tests/test_dualboot_partition.sh # Dual-boot: only the partition sfdisk cre
 bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
 bash tests/test_untouched.sh     # Looking at partitions of others writes nothing
+bash tests/test_modules.sh       # An extra package that cannot be had is left out and said, it does not end the installation
 bash tests/test_first_boot.sh    # The account made at the first start, also when the power goes out during it
 bash tests/test_swap_file.sh     # Swap chosen in the wizard is on after the start: the file, and the partition next to another system
 bash tests/e2e/accounts.sh       # The same account with the real useradd and chpasswd (Docker)

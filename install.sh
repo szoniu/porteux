@@ -343,6 +343,17 @@ preflight_checks() {
         if [[ -n "${problem}" ]]; then ewarn "${problem}"; fi
     fi
 
+    # Not a reason to refuse, but to ask while the disk is as it was: a line on the screen
+    # would be gone before anybody has read it
+    problem=$(desktop_extras_problem)
+    if [[ -n "${problem}" && "${DRY_RUN}" != "1" ]] && ! checkpoint_reached "optional_modules"; then
+        ewarn "${problem}"
+        if [[ "${NON_INTERACTIVE:-0}" != "1" ]] && ! dialog_yesno "Go On Without Them?" \
+            "${problem}\n\nThe rest of the system works without them. Go on?\n\nNo = stop now, nothing has been changed. Install what is missing and start again."; then
+            die "Stopped. Nothing was changed."
+        fi
+    fi
+
     einfo "Preflight checks passed"
 }
 
