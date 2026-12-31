@@ -54,14 +54,21 @@ assert_contains "…with a reason" "cannot be combined with --config" "${out}"
 echo "=== --install does not take a config somebody else has left in /tmp ==="
 # Not run as code any more, it could still name the disk to erase and the password of root
 foreign="${T}/foreign.conf"; printf '%s\n' "KEYMAP='pl'" > "${foreign}"
-if [[ ${EUID} -eq 0 ]]; then chown 65534 "${foreign}"; else foreign=/etc/hostname; fi
+# Only root can give a file away, so ls says it for this one
+mkdir -p "${T}/owner"
+printf '#!/bin/sh\nPATH="${PATH#*:}" ls "$@" | awk '\''/foreign.conf/ { $3 = 4321 } { print }'\''\n' > "${T}/owner/ls"; chmod +x "${T}/owner/ls"
 _install_with() {
-    { CONFIG_FILE="$1" _installer 'config_load() { echo "LOADED $1"; exit 0; }; main "$@"' --install --dry-run "${@:2}" || true; } |
-        grep -oE 'LOADED .*|belongs to another user' | paste -sd' ' -
+    { PATH="${T}/owner:${PATH}" CONFIG_FILE="$1" _installer 'config_load() { echo "LOADED $1"; exit 0; }; main "$@"' --install --dry-run "${@:2}" || true; } |
+        grep -oE 'LOADED .*|was not written by root or by you|Configuration file not found' | paste -sd' ' -
 }
-assert_eq "a file of another user is refused" "belongs to another user" "$(_install_with "${foreign}")"
+assert_eq "a file of another user is refused" "was not written by root or by you" "$(_install_with "${foreign}")"
 ln -s "${T}/mine.conf" "${T}/link.conf"
-assert_eq "a link is refused" "belongs to another user" "$(_install_with "${T}/link.conf")"
+assert_eq "a link is refused" "was not written by root or by you" "$(_install_with "${T}/link.conf")"
+chmod 666 "${T}/mine.conf"
+assert_eq "one's own that others can write to is refused" "was not written by root or by you" "$(_install_with "${T}/mine.conf")"
+chmod 600 "${T}/mine.conf"
+# Let through, somebody could put it there before it is read
+assert_eq "none at all: stopped before anything is loaded" "Configuration file not found" "$(_install_with "${T}/absent.conf")"
 assert_eq "one's own is taken" "LOADED ${T}/mine.conf" "$(_install_with "${T}/mine.conf")"
 assert_eq "any file given by --config is taken" "LOADED ${foreign}" "$(_install_with "${T}/mine.conf" --config "${foreign}")"
 

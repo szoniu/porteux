@@ -187,6 +187,29 @@ assert_eq "after a load and after a refusal" "" "$(
     validate_config >/dev/null 2>&1 || true
     ls -A "${TMPDIR}")"
 
+echo "=== Whose file it is: the one of a fixed name in /tmp can be anybody's ==="
+# ls that gives the file to another user, as only root could
+mkdir -p "${T}/owner"
+printf '#!/bin/sh\nPATH="${PATH#*:}" ls "$@" | awk -v o="${OWNER}" -v m="${MODE:-}" '\''{ if (o != "") $3 = o; if (m != "") $1 = m; print }'\''\n' > "${T}/owner/ls"; chmod +x "${T}/owner/ls"
+# _ours <owner> <who runs it> [who has asked for sudo] — yes or no
+_ours() {
+    ( export PATH="${T}/owner:${PATH}" OWNER="$1" MODE="${MODE:-}"; unset SUDO_UID DOAS_USER
+      if [[ -n "${3:-}" ]]; then SUDO_UID="$3"; fi; if [[ -n "${DOAS:-}" ]]; then DOAS_USER="${DOAS}"; fi
+      declare -F config_is_ours >/dev/null || { echo "no function"; exit 0; }
+      id() { echo 1234; }; eval "$(declare -f config_is_ours | sed "s/\${EUID}/$2/g")"
+      if config_is_ours "${F}"; then echo yes; else echo no; fi )
+}
+F="${T}/own.conf"; echo "HOSTNAME='box'" > "${F}"; chmod 600 "${F}"
+assert_eq "root's" "yes" "$(_ours 0 0)"
+assert_eq "of the one who has asked for sudo" "yes" "$(_ours 1000 0 1000)"
+assert_eq "…or for doas" "yes" "$(DOAS=jan _ours 1234 0)"
+assert_eq "of somebody else" "no no" "$(_ours 1001 0 1000) $(DOAS=jan _ours 1001 0)"
+assert_eq "root by su: nobody has said who asked" "no" "$(_ours 1000 0)"
+assert_eq "without root: one's own, and no word of sudo counts" "yes no" "$(_ours 1000 1000) $(_ours 1001 1000 1001)"
+assert_eq "others can write to it" "no no" "$(MODE=-rw-rw---- _ours 0 0) $(MODE=-rw-----w- _ours 0 0)"
+assert_eq "a link leads anywhere" "no" "$(ln -s "${F}" "${T}/link"; F="${T}/link"; _ours 0 0)"
+assert_eq "what the wizard has saved is one's own" "yes" "$( ( config_save "${F}" ) >/dev/null 2>&1; _ours "" "$(id -u)")"
+
 echo "Passed: ${PASS}, failed: ${FAIL}"
 [[ ${FAIL} -eq 0 ]] || exit 1
 echo "All config tests passed."
