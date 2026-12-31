@@ -68,6 +68,16 @@ readonly PORTEUX_OPTIONAL_DIR="${PORTEUX_BASE_DIR}/optional"
 readonly PORTEUX_PERSISTENCE_DIR="${PORTEUX_BASE_DIR}"
 readonly PORTEUX_CHANGES_DIR="${PORTEUX_BASE_DIR}/changes"
 readonly PORTEUX_BOOT_DIR="boot"
+# FAT32 has no owners, permissions or links, so the first stage of PorteuX refuses a folder
+# of changes there and keeps everything in RAM. On such a partition the changes are a
+# filesystem in this file. A file on FAT32 ends one byte below 4 GiB.
+readonly PORTEUX_CHANGES_FILE="${PORTEUX_BASE_DIR}/changes.dat"
+readonly CHANGES_FILE_MIN_MIB=512
+readonly CHANGES_FILE_MAX_MIB=4095
+readonly CHANGES_FILE_RESERVE_MIB=2048   # of the partition, for the system and its modules
+readonly CHANGES_FILE_NVIDIA_MIB=600     # more: the driver lies there packed and unpacked
+# The phases that write into it. A new file is empty, so they run again.
+readonly -a CHANGES_FILE_PHASES=(optional_modules system_config users umpc_quirks)
 
 # Partition sizes (MiB)
 readonly ESP_SIZE_MIB=512
@@ -79,6 +89,7 @@ readonly PORTEUX_MIN_SIZE_MIB=4096  # 4 GiB minimum for PorteuX
 readonly GPT_TYPE_EFI="C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 readonly GPT_TYPE_LINUX="0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 readonly GPT_TYPE_SWAP="0657FD6D-A4AB-43C4-84E5-0933C84B4F4F"
+readonly GPT_TYPE_WINDOWS_DATA="EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 
 # Timeouts
 readonly COUNTDOWN_DEFAULT=10

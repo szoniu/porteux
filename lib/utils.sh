@@ -136,6 +136,7 @@ check_dependencies() {
         umount
         blkid
         lsblk
+        stat
         curl
         tar
         sha256sum
@@ -300,6 +301,33 @@ fstype_on() {
     if [[ "${real}" =~ ^[A-Za-z0-9_]+$ ]]; then echo "${real}"; else echo "${2:-}"; fi
 }
 
+# filesystem_name <type> — What this installer calls it. blkid says vfat, and the same driver
+# mounts ext3 and ext4.
+filesystem_name() {
+    case "$1" in
+        vfat) echo fat32 ;;
+        ext3) echo ext4 ;;
+        *)    echo "$1" ;;
+    esac
+}
+
+# is_on_fat <directory> — Does it lie on a FAT filesystem?
+is_on_fat() {
+    [[ "$(stat -f -c %T "$1" 2>/dev/null)" == "msdos" ]]
+}
+
+# only_for_root <directory> — Is this FAT mounted the way mount_filesystems does it? Always
+# true elsewhere. FAT knows no owners: open to everybody, anybody could have written there.
+only_for_root() {
+    ! is_on_fat "$1" || [[ "$(stat -c '%u %a' "$1" 2>/dev/null)" == "0 700" ]]
+}
+
+# target_on_fat — Is the data partition FAT32? By what is mounted: in the manual scheme the
+# config can be wrong.
+target_on_fat() {
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then is_on_fat "${MOUNTPOINT}"; else [[ "${FILESYSTEM:-}" == "fat32" ]]; fi
+}
+
 # journal_knows_more <partition> <fstype> — Can there be files a look without the journal
 # does not show? Then "nothing is there" is not true yet.
 journal_knows_more() {
@@ -446,6 +474,11 @@ checkpoint_validate() {
             if checkpoint_reached iso_extract && checkpoint_validate iso_extract; then return 0; fi
             # The very file: another desktop or a newer release has another name
             [[ -n "${ISO_URL:-}" && -f "${MOUNTPOINT}/tmp/$(basename "${ISO_URL}")" ]] ;;
+        persistence)
+            # On FAT32 the phases after this one write into a file, and that is made anew: the
+            # filesystem in it can be from anybody who had the stick, with links that lead
+            # root out of it and into the live system
+            [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]] || ! target_on_fat ;;
         kernel)
             ls "${MOUNTPOINT}/boot/syslinux/vmlinuz" &>/dev/null 2>&1 ;;
         system_config)
@@ -472,6 +505,8 @@ checkpoint_migrate_to_target() {
         done
         rm -rf "${CHECKPOINT_DIR}"
     else
+        # The ones of --resume are deleted at the end: the finished system would look interrupted
+        if [[ "${MODE:-}" == "resume" ]]; then die "The checkpoints cannot be written to ${ROOT_PARTITION:-the disk}. Check whether it is full or read-only, then run ./install.sh --resume again."; fi
         ewarn "Failed to copy checkpoints to target — keeping originals in ${CHECKPOINT_DIR}"
         return 0
     fi
@@ -800,7 +835,7 @@ infer_config_from_partition() {
 
     # Set direct values from arguments
     ROOT_PARTITION="${part}"
-    FILESYSTEM="${fstype}"
+    FILESYSTEM=$(filesystem_name "${fstype}")
     TARGET_DISK=$(whole_disk_of "${part}")
     export ROOT_PARTITION FILESYSTEM TARGET_DISK
 

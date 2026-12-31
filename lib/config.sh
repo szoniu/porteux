@@ -311,6 +311,11 @@ validate_config() {
         errors+=("SWAP_TYPE=file does not work on FILESYSTEM=fat32")
     fi
 
+    if [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" && -n "${PERSISTENCE_SIZE_MIB:-}" ]] && \
+       ! changes_file_size_ok "${PERSISTENCE_SIZE_MIB}" "${CHANGES_FILE_MAX_MIB}"; then
+        errors+=("PERSISTENCE_SIZE_MIB='${PERSISTENCE_SIZE_MIB}' — on fat32 the changes are one file of ${CHANGES_FILE_MIN_MIB} to ${CHANGES_FILE_MAX_MIB} MiB")
+    fi
+
     if [[ "${PARTITION_SCHEME:-}" == "dual-boot" ]] && \
        [[ -z "${ESP_PARTITION:-}" ]]; then
         errors+=("PARTITION_SCHEME=dual-boot requires ESP_PARTITION to be set")

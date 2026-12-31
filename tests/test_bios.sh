@@ -9,7 +9,7 @@ T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
 export _PORTEUX_INSTALLER=1 SCRIPT_DIR LIB_DIR="${SCRIPT_DIR}/lib" TUI_DIR="${SCRIPT_DIR}/tui" DATA_DIR="${SCRIPT_DIR}/data"
 export LOG_FILE="${T}/log" DRY_RUN=0 MOUNTPOINT="${T}/mnt" NON_INTERACTIVE=1 TMPDIR="${T}" PATH="${PATH}:/usr/sbin:/sbin"
 : > "${LOG_FILE}"
-for _m in constants logging utils resume dialog config disk bootloader; do source "${LIB_DIR}/${_m}.sh"; done
+for _m in constants logging utils resume dialog config disk persistence bootloader; do source "${LIB_DIR}/${_m}.sh"; done
 
 PASS=0
 FAIL=0

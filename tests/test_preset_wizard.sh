@@ -151,7 +151,7 @@ _btrfs_mounts() {
         CALLS="${TEST_TMPDIR}/mnt"; : > "${CALLS}"
         MOUNTPOINT="${TEST_TMPDIR}/target"; rm -rf "${MOUNTPOINT}"
         DRY_RUN=0 FILESYSTEM=btrfs ROOT_PARTITION=/dev/fake2 ESP_PARTITION=/dev/fake1 SWAP_TYPE=zram
-        mountpoint() { return 1; }
+        mountpoint() { local IFS=" "; [[ "${*: -1}" == "${MOUNTPOINT}" ]] && grep -q '^mount /dev/fake2' "${CALLS}"; }
         # mount_filesystems ma lokalne IFS=":", które widać też tutaj.
         mount() { local IFS=" "; echo "mount ${*//${MOUNTPOINT}/T}" >> "${CALLS}"; }
         umount() { echo "umount" >> "${CALLS}"; }

@@ -288,8 +288,10 @@ preflight_checks() {
     # after the disk had been partitioned.
     if [[ -z "${ISO_URL:-}" ]] && ! checkpoint_reached "iso_extract"; then iso_get_url; fi
     # It would install to the end and not start
+    local problem
+    problem=$(changes_file_problem)
+    if [[ -n "${problem}" ]]; then die "${problem} Nothing was changed."; fi
     if ! is_efi; then
-        local problem
         problem=$(bios_problem)
         if [[ -n "${problem}" ]]; then die "${problem} Nothing was changed."; fi
         problem=$(bios_size_note)

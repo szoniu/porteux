@@ -37,7 +37,14 @@ screen_summary() {
     summary+="  Desktop:        ${DESKTOP_VARIANT:-kde}\n"
     summary+="  Display server: ${DISPLAY_SERVER:-auto}\n"
     summary+="  Boot mode:      ${BOOT_MODE:-normal}\n"
-    summary+="  Persistence:    ${PERSISTENCE_MODE:-changes}\n"
+    summary+="  Persistence:    ${PERSISTENCE_MODE:-changes}"
+    if [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" ]]; then
+        # A preset may have none, and it goes past the screen that asks
+        local file_mib="${PERSISTENCE_SIZE_MIB:-}" part_mib
+        if [[ -z "${file_mib}" ]]; then part_mib=$(root_size_mib); if [[ -n "${part_mib}" ]]; then file_mib=$(changes_file_default "${part_mib}"); fi; fi
+        summary+=" (one file${file_mib:+ of ${file_mib} MiB})"
+    fi
+    summary+="\n"
     summary+="\n"
 
     # GPU
@@ -85,6 +92,10 @@ screen_summary() {
     fi
 
     # Warnings
+    if [[ "${FILESYSTEM:-}" == "fat32" ]]; then
+        summary+="FAT32 has no permissions: every user of this system, and everybody who\n"
+        summary+="gets the disk, can read and change all of it, the passwords included.\n\n"
+    fi
     if resuming_in_wizard; then
         summary+="The installation on ${ROOT_PARTITION} will be continued.\n"
         summary+="No partition will be created or formatted.\n\n"

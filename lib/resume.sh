@@ -133,10 +133,14 @@ _is_resumable() {
     local uuid="$1" root="$2" dir="$2${CHECKPOINT_DIR_SUFFIX}" f
     # Only what root has written: /tmp of another system on this machine is open to
     # all of its users, and what is read here steers the install.
-    [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
+    # FAT32 has no owners, only one that whoever mounts it gives to all the files: a PorteuX
+    # medium says uid 1000. So it takes a "yes", see _take_candidate.
+    local fat=0
+    if is_on_fat "${root}"; then fat=1; fi
+    [[ -d "${dir}" && ! -L "${dir}" ]] && [[ ${fat} -eq 1 || -O "${dir}" ]] || return 1
     local conf="${root}${CONFIG_ON_TARGET}"
     if [[ -e "${conf}" || -L "${conf}" ]]; then
-        [[ -f "${conf}" && ! -L "${conf}" && -O "${conf}" ]] || return 1
+        [[ -f "${conf}" && ! -L "${conf}" ]] && [[ ${fat} -eq 1 || -O "${conf}" ]] || return 1
         # A config that belongs to another filesystem: copies made by --resume used
         # to stay in /tmp of the system it was run from
         local owner
@@ -175,6 +179,9 @@ _copy_resume_data() {
     rm -rf "${CHECKPOINT_DIR}"
     mkdir -p "${CHECKPOINT_DIR}"
     cp -a "${root}${CHECKPOINT_DIR_SUFFIX}/." "${CHECKPOINT_DIR}/" || return 1
+    # On a FAT32 that a PorteuX medium has mounted they belong to uid 1000. Kept, the owner
+    # stopped them on the way back to the disk, and the finished system had no mark of it.
+    chown -R "$(id -u):$(id -g)" "${CHECKPOINT_DIR}" || return 1
 
     RESUME_FSTAB=$(cat "${root}/etc/fstab" 2>/dev/null) || RESUME_FSTAB=""
     RESUME_HAS_CONFIG=0
@@ -210,7 +217,7 @@ _scan_filesystems() {
     for entry in "${list[@]}"; do
         read -r part fstype <<< "${entry}"
         case "${fstype}" in
-            ext4|ext3|xfs|btrfs) ;;
+            ext4|ext3|xfs|btrfs|vfat) ;;
             *) continue ;;
         esac
         # Never the system this installer is running from
@@ -281,6 +288,18 @@ _take_candidate() {
         for entry in "${_RESUME_CANDIDATES[@]}"; do
             if [[ "${entry%% *}" == "${part}" ]]; then break; fi
         done
+    fi
+    if [[ "${entry##* }" == "vfat" ]]; then
+        # Nothing there tells who has written it, and what is read steers the installation
+        if [[ "${NON_INTERACTIVE:-0}" == "1" ]]; then
+            RESUME_PROBLEM="An interrupted installation was found on ${entry%% *}, which is FAT32, and there everybody could have written it. Run --resume without --non-interactive to confirm it."
+            return 1
+        fi
+        if ! dialog_yesno "Is This Your Installation?" \
+            "${entry%% *} holds an interrupted installation. It is FAT32, and there\nnothing says who has written a file. What it says steers this\ninstallation, also where the boot loader goes.\n\nHave you started it yourself?" "defaultno"; then
+            RESUME_PROBLEM="The installation on ${entry%% *} was not confirmed."
+            return 1
+        fi
     fi
     if ! with_installed_root "${entry%% *}" "${entry##* }" _copy_resume_data "$(get_uuid "${entry%% *}" || true)"; then
         RESUME_PROBLEM="The installation on ${entry%% *} was found, but its data cannot be read."
@@ -592,9 +611,7 @@ resume_keep_layout() {
         export SWAP_PARTITION SWAP_TYPE SWAP_SIZE_MIB
     fi
 
-    FILESYSTEM="${RESUME_FOUND_FSTYPE}"
-    # The same driver mounts both, and the installer knows only this name
-    if [[ "${FILESYSTEM}" == "ext3" ]]; then FILESYSTEM="ext4"; fi
+    FILESYSTEM=$(filesystem_name "${RESUME_FOUND_FSTYPE}")
     export FILESYSTEM
 }
 
