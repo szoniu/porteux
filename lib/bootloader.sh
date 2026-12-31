@@ -163,11 +163,6 @@ bios_size_note() {
     fi
 }
 
-# _partition_table_of <disk> — dos or gpt
-_partition_table_of() {
-    sfdisk --dump "$1" 2>/dev/null | awk '$1 == "label:" { print $2; exit }' || true
-}
-
 # _bootloader_install_bios — The boot files on the FAT partition and a loader at the start
 # of the disk
 #
@@ -199,35 +194,37 @@ _bootloader_install_bios() {
 # Two NOPs at 102 turn off the workaround for BIOSes that give a wrong drive number: GRUB
 # writes them for every hard disk.
 _install_grub_mbr() {
-    local disk="$1" boot_img="$2/boot.img" core_img="$2/core.img" sectors first mbr
+    local disk="$1" boot_img="$2/boot.img" core_img="$2/core.img" sectors first dir
     sectors=$(( ($(stat -c %s "${core_img}") + 511) / 512 ))
     first=$(sfdisk --dump "${disk}" 2>/dev/null | sed -n 's/.*start= *\([0-9]*\).*/\1/p' | sort -n | head -1) || first=""
     if [[ ! "${first}" =~ ^[0-9]+$ || ${first} -le ${sectors} ]]; then
         die "The boot loader (${sectors} sectors) does not fit before the first partition of ${disk}, which begins at sector ${first:-?}"
     fi
 
-    mbr=$(mktemp "${TMPDIR:-/tmp}/porteux-mbr.XXXXXX")
-    try "Reading the first sector of ${disk}" dd if="${disk}" of="${mbr}" bs=512 count=1 status=none
+    # A directory, for root only: everybody sees the names in /tmp, and next to a file there
+    # another user can put a link that root would write through
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-mbr.XXXXXX")
+    try "Reading the first sector of ${disk}" dd if="${disk}" of="${dir}/old" bs=512 count=1 status=none
     {
         dd if="${boot_img}" bs=1 count=3
-        dd if="${mbr}" bs=1 skip=3 count=87
+        dd if="${dir}/old" bs=1 skip=3 count=87
         dd if="${boot_img}" bs=1 skip=90 count=12
         printf '\220\220'
         dd if="${boot_img}" bs=1 skip=104 count=336
-    } > "${mbr}.new" 2>/dev/null || true
+    } > "${dir}/new" 2>/dev/null || true
     # A file cut off, a full /tmp or a sector that could not be read: nothing is written then
-    if [[ ${sectors} -eq 0 || "$(stat -c %s "${mbr}.new")" != "440" ]]; then
-        rm -f "${mbr}" "${mbr}.new"
+    if [[ ${sectors} -eq 0 || "$(stat -c %s "${dir}/new")" != "440" ]]; then
+        rm -rf "${dir}"
         die "The boot loader for ${disk} could not be put together: a part of it is damaged. Nothing was written to the start of the disk. Run ./install.sh --resume to try again."
     fi
     try "Installing GRUB on ${disk}" dd if="${core_img}" of="${disk}" bs=512 seek=1 conv=notrunc,fsync status=none
-    try "Writing the first sector of ${disk}" dd if="${mbr}.new" of="${disk}" bs=440 count=1 conv=notrunc,fsync status=none
+    try "Writing the first sector of ${disk}" dd if="${dir}/new" of="${disk}" bs=440 count=1 conv=notrunc,fsync status=none
     if ! dd if="${disk}" bs=512 skip=1 count="${sectors}" status=none | head -c "$(stat -c %s "${core_img}")" | cmp -s - "${core_img}" ||
-       ! head -c 440 "${disk}" | cmp -s - "${mbr}.new"; then
-        rm -f "${mbr}" "${mbr}.new"
+       ! head -c 440 "${disk}" | cmp -s - "${dir}/new"; then
+        rm -rf "${dir}"
         die "The boot loader on ${disk} is not the one that was written, so PorteuX would not start. Run ./install.sh --resume to try again."
     fi
-    rm -f "${mbr}" "${mbr}.new"
+    rm -rf "${dir}"
     einfo "GRUB installed at the start of ${disk}"
 }
 

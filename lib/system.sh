@@ -33,6 +33,7 @@ system_configure() {
     system_set_sudoers_wheel "${config_root}"
     system_set_own_disks "${config_root}"
     system_set_swap_file "${config_root}"
+    system_set_swap_partition "${config_root}"
 
     einfo "System configuration complete"
 }
@@ -85,10 +86,11 @@ _is_swap_file() {
     [[ -f "$1" && "$(dd if="$1" bs=1 skip=4086 count=10 2>/dev/null | tr -d '\0')" == "SWAPSPACE2" ]]
 }
 
-# _swap_file_skipped <why> — No swap file: said now and at the end of the installation
-_swap_file_skipped() {
-    ewarn "No swap file: $1"
-    printf '%s\t%s\tcmd: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "Swap file: $1" "mkswap" >> "${SKIPPED_LOG}" || true
+# _swap_skipped <Swap file|Swap partition> <why> <command> — The system will be without it:
+# said now and at the end of the installation
+_swap_skipped() {
+    ewarn "$1: $2"
+    printf '%s\t%s\tcmd: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1: $2" "$3" >> "${SKIPPED_LOG}" || true
 }
 
 # system_set_swap_file — The swap file, and what turns it on at every start
@@ -113,7 +115,7 @@ system_set_swap_file() {
     local free fstype
     free=$(df -Pm "${target}" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
     if [[ "${free}" =~ ^[0-9]+$ && $(( size + SWAP_FILE_RESERVE_MIB )) -gt ${free} ]]; then
-        _swap_file_skipped "${size} MiB do not fit, only ${free} MiB are free on ${ROOT_PARTITION}"
+        _swap_skipped "Swap file" "${size} MiB do not fit, only ${free} MiB are free on ${ROOT_PARTITION}" mkswap
         return 0
     fi
     fstype=$(findmnt -nro FSTYPE "${target}" 2>/dev/null | tail -1) || fstype=""
@@ -126,7 +128,7 @@ system_set_swap_file() {
     fi
     if ! _is_swap_file "${file}"; then
         rm -f "${file}"
-        _swap_file_skipped "it could not be made"
+        _swap_skipped "Swap file" "it could not be made" mkswap
         return 0
     fi
 
@@ -141,6 +143,38 @@ SWAPEOF
     chmod 0755 "${root}/usr/local/sbin/porteux-swapfile"
     _run_at_start "${root}" porteux-swapfile "swap file"
     einfo "Swap file of ${size} MiB, turned on at every start"
+}
+
+# system_set_swap_partition — What turns the swap partition on next to another system
+#
+# PorteuX writes the swap of every disk it looks at into fstab, at every start. With "nohd"
+# (_leave_disks_alone_params) it looks at none, and the partition was made for nothing.
+system_set_swap_partition() {
+    local root="$1" uuid
+    [[ "${SWAP_TYPE:-none}" == "partition" ]] || return 0
+    uuid=$(get_uuid "${SWAP_PARTITION:-}") || uuid=""
+    if [[ -z "${uuid}" ]]; then _swap_skipped "Swap partition" "none was made" swapon; return 0; fi
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then
+        if grep -qs 'nohd from=' "${MOUNTPOINT}/boot/porteux/porteux.cfg"; then
+            _swap_skipped "Swap partition" "next to another system only a system that keeps its changes can turn it on" swapon
+        fi
+        return 0
+    fi
+
+    mkdir -p "${root}/usr/local/sbin"
+    cat > "${root}/usr/local/sbin/porteux-swap-partition" <<SWAPEOF
+#!/bin/sh
+# Made by the PorteuX installer: turns on its swap partition when PorteuX was told to leave
+# the disks alone ("nohd"). Without that it does so by itself.
+read -r cmdline < /proc/cmdline
+case " \$cmdline " in *" noswap "*) exit 0 ;; *" nohd "*) ;; *) exit 0 ;; esac
+dev=\$(/sbin/blkid -U ${uuid}) || exit 1
+# Another system may be hibernated in it: swapon would wipe that out
+[ "\$(/sbin/blkid -p -o value -s TYPE "\$dev")" = swap ] || exit 0
+exec /sbin/swapon -p 1 "\$dev"
+SWAPEOF
+    chmod 0755 "${root}/usr/local/sbin/porteux-swap-partition"
+    _run_at_start "${root}" porteux-swap-partition "swap partition"
 }
 
 # system_set_sudoers_wheel — Let members of the wheel group run sudo with their

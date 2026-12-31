@@ -57,6 +57,11 @@ disk_plan_show() {
     done
 }
 
+# _partition_table_of <disk> — dos or gpt
+_partition_table_of() {
+    sfdisk --dump "$1" 2>/dev/null | awk '$1 == "label:" { print $2; exit }' || true
+}
+
 # _root_partition_type <gpt|dos> — Windows shows only partitions of its own kinds, and to be
 # read there as well is what FAT32 is taken for
 _root_partition_type() {
@@ -345,8 +350,13 @@ disk_plan_dualboot() {
         # 2, 4 it creates 3, while "how many there are + 1" and "the last one on
         # the list" both say 4 — somebody else's data. So nothing that formats is
         # planned here; disk_execute_plan finds the partition once it exists.
+        # An MS-DOS table has no names, and sfdisk turns a type of GPT into 0 there: "Empty",
+        # free space to Windows and to other installers.
+        local entry
+        if [[ "$(_partition_table_of "${disk}")" == "dos" ]]; then entry="type=$(_root_partition_type dos)"
+        else entry="type=$(_root_partition_type gpt), name=linux"; fi
         disk_plan_add_stdin "Create root partition in free space" \
-            "type=$(_root_partition_type gpt), name=linux"$'\n' \
+            "${entry}"$'\n' \
             sfdisk --append --force --no-reread "${disk}"
         _DUALBOOT_RESOLVE_ROOT=1
         einfo "The new partition will be formatted as ${FILESYSTEM:-ext4} once sfdisk has created it"

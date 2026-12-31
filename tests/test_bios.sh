@@ -90,6 +90,11 @@ _table bios none > /dev/null
 printf 'DISK PARAMETERS OF THE BIOS' | dd of="${D}" bs=1 seek=11 conv=notrunc 2>/dev/null
 before="$(_bytes "${D}" 3 87) $(_bytes "${D}" 440 72)"; rest=$(_bytes "${D}" $(( 2048 * 512 )) 4096)
 assert_eq "3.0: installed" OK "$(_install 3 bios)"
+assert_eq "nothing of it stays in /tmp" "" "$(find "${T}" -name 'porteux-mbr.*')"
+# Everybody can read the names in /tmp, and root would write where a link of theirs leads
+assert_eq "a link put next to the temporary file: not followed" "OK mine" \
+    "$(echo mine > "${T}/victim"; try() { case "$1" in Reading*) for f in "${T}"/porteux-mbr.*; do ln -s "${T}/victim" "${f}.new"; done ;; esac; shift; "$@"; }; _install 3 bios) $(cat "${T}/victim" | tr -d '\0' | head -c 40)"
+find "${T}" -maxdepth 1 -name 'porteux-mbr.*' -exec rm -rf {} +
 assert_eq "the loader lies right after the first sector" "$(sha256sum < "${T}/core.img")" "$(dd if="${D}" bs=512 skip=1 count=588 2>/dev/null | head -c 300563 | sha256sum)"
 assert_eq "its first part in the first sector" "$(_bytes "${T}/boot.img" 0 3) $(_bytes "${T}/boot.img" 90 12) $(_bytes "${T}/boot.img" 104 336)" \
     "$(_bytes "${D}" 0 3) $(_bytes "${D}" 90 12) $(_bytes "${D}" 104 336)"
@@ -110,6 +115,7 @@ assert_eq "…and nothing is written" "${before}" "$(head -c 1M "${D}" | sha256s
 _table bios none > /dev/null; before=$(head -c 1M "${D}" | sha256sum); cp "${T}/boot.img" "${T}/whole.img"
 head -c 300 "${T}/whole.img" > "${T}/boot.img"; assert_eq "half a boot.img" "STOPPED: is damaged ${before}" "$(_install 3 bios) $(head -c 1M "${D}" | sha256sum)"
 cp "${T}/whole.img" "${T}/boot.img"; mv "${T}/core.img" "${T}/whole.img"; : > "${T}/core.img"
+assert_eq "…and nothing stays in /tmp then" "" "$(find "${T}" -name 'porteux-mbr.*')"
 assert_eq "an empty core.img" "STOPPED: is damaged ${before}" "$(_install 3 bios) $(head -c 1M "${D}" | sha256sum)"
 mv "${T}/whole.img" "${T}/core.img"
 assert_eq "the first sector cannot be read, and the user goes on" "STOPPED: is damaged ${before}" \

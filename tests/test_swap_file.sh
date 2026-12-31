@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/test_swap_file.sh — "swap file" in the wizard has to end with a swap file (porteux#8)
+# tests/test_swap_file.sh — swap chosen in the wizard has to end with swap that is on (porteux#8)
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
@@ -18,10 +18,11 @@ _configure() {
     rm -rf "${T:?}/mnt"; mkdir -p "${T}/mnt"; : > "${T}/calls"
     ( export MOUNTPOINT="${T}/mnt"; ROOT_PARTITION=/dev/x2 SWAP_TYPE=file SWAP_SIZE_MIB=3 PERSISTENCE_MODE=changes FS=ext4; for v in "$@"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done
       for f in hostname timezone locale keymap term_fallback polkit_wheel_admin sudoers_wheel; do eval "system_set_${f}() { :; }"; done
-      get_uuid() { case "$1" in /dev/x2) echo root-uuid ;; /dev/x1) echo ESP-UUID ;; esac; }; ESP_PARTITION=/dev/x1; findmnt() { echo "${FS}"; }; try() { shift; "$@"; }
+      get_uuid() { case "$1" in /dev/x2) echo root-uuid ;; /dev/x1) echo ESP-UUID ;; /dev/x3) echo swap-uuid ;; esac; }; ESP_PARTITION=/dev/x1; findmnt() { echo "${FS}"; }; try() { shift; "$@"; }
       mkswap() { echo "mkswap $(stat -c '%s %a' "$1")" >> "${T}/calls"; [[ -n "${BROKEN:-}" ]] || printf 'SWAPSPACE2' | dd of="$1" bs=1 seek=4086 conv=notrunc 2>/dev/null; }
       btrfs() { echo "btrfs $*" >> "${T}/calls"; head -c 4086 /dev/zero > "${*: -1}"; printf 'SWAPSPACE2' >> "${*: -1}"; }
       df() { printf '%s\n' "Filesystem 1M-blocks Used Available Use% Mounted" "/dev/x2 9999 1 ${FREE:-9000} 1% /"; }
+      if [[ -n "${NOHD:-}" ]]; then mkdir -p "${T}/mnt/boot/porteux"; echo 'APPEND nohd from=UUID:root-uuid' > "${T}/mnt/boot/porteux/porteux.cfg"; fi
       system_configure; if [[ -n "${AGAIN:-}" ]]; then system_configure; fi ) >/dev/null 2>&1
     sed "s|${T}/mnt|T|" "${T}/calls" | paste -sd'|'
 }
@@ -72,6 +73,35 @@ assert_eq "…when they are not there already" "" "$(_own "/dev/sdq7 ${T}/own/sd
 rm -rf "${T:?}/own/sdq7"; ln -s "${T}/disk" "${T}/own/sdq7"
 assert_eq "…nor where PorteuX has put a link by itself" "mount /dev/sdq1 /mnt/sdq1" "$(_own "/dev/sdq7 /mnt/live/mnt/sdq7 ext4 rw 0 0")"
 assert_eq "…before the swap file, which looks for its own" "porteux-own-disks porteux-swapfile" "$(grep -o 'porteux-own-disks$\|porteux-swapfile$' "${C}/etc/rc.d/rc.local" | paste -sd' ' -)"
+
+# PorteuX turns on the swap of every disk it looks at, and with "nohd" it looks at none
+echo "=== The swap partition ==="
+S="${C}/usr/local/sbin/porteux-swap-partition"
+printf '#!/bin/sh\ncase "$*" in "-U swap-uuid") echo /dev/sdq3 ;; "-p -o value -s TYPE /dev/sdq3") echo "${KIND:-swap}" ;; *) exit 2 ;; esac\n' > "${T}/blkid"; chmod +x "${T}/blkid"
+# _partition [VAR=value...] — the configuration phase with a swap partition chosen
+_partition() { _configure SWAP_TYPE=partition SWAP_PARTITION=/dev/x3 "$@" >/dev/null; }
+# _start <kernel command line> — what the script does at the start of the computer
+_start() {
+    [[ -x "${S}" ]] || { echo "no script"; return 0; }
+    mkdir -p "${T}/sbin"; cp "${T}/blkid" "${T}/sbin/"; printf '#!/bin/sh\necho "swapon $*"\n' > "${T}/sbin/swapon"; chmod +x "${T}/sbin/swapon"
+    echo "$1" > "${T}/cmdline"; sed "s|/sbin/|${T}/sbin/|g; s|/proc/cmdline|${T}/cmdline|" "${S}" > "${T}/script"
+    sh "${T}/script"
+}
+_partition
+assert_eq "next to another system: turned on, by its UUID" "swapon -p 1 /dev/sdq3" "$(_start "quiet nohd from=UUID:root-uuid changes=/porteux")"
+assert_eq "…from rc.local, once" "1" "$(AGAIN=1 _partition; grep -c '^\[ -x /usr/local/sbin/porteux-swap-partition \]' "${C}/etc/rc.d/rc.local" || true)"
+assert_eq "alone on the computer: PorteuX does it by itself" "" "$(_start "quiet changes=/porteux")"
+assert_eq "'noswap' in the boot line: off" "" "$(_start "nohd noswap from=UUID:root-uuid")"
+# swapon would write a new signature over it, and the other system would lose its session
+assert_eq "another system is hibernated in it: left alone" "" "$(KIND=swsuspend _start "nohd from=UUID:root-uuid")"
+# _said [VAR=value...] — what the end of the installation says about it, and is there a script?
+_said() { : > "${SKIPPED_LOG}"; _partition "$@"; echo "$(cut -f2 "${SKIPPED_LOG}") $([[ -e "${S}" ]] && echo script || echo none)"; }
+assert_eq "it can be turned on: nothing to say" " script" "$(_said NOHD=1)"
+assert_eq "without persistence, next to another system: nothing can turn it on, and that is said" \
+    "Swap partition: next to another system only a system that keeps its changes can turn it on none" "$(_said PERSISTENCE_MODE=none NOHD=1)"
+assert_eq "…alone on the computer PorteuX does it" " none" "$(_said PERSISTENCE_MODE=none)"
+assert_eq "chosen, but there is none: said as well" "Swap partition: none was made none" "$(_said SWAP_PARTITION=)"
+assert_eq "not chosen: nothing" " none" "$(_said SWAP_TYPE=none)"
 
 echo ""
 echo "=== Results ==="

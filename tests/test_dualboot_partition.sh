@@ -99,6 +99,7 @@ lsblk() {
 #   holes   free areas of 8 and 6 GiB
 #   dense   partitions 1, 2, free space after them
 #   full    partitions 1, 3, no free space (3 is to be shrunk)
+#   dos     as dense, in an MS-DOS table
 _disk() {
     TARGET_DISK="${TEST_TMPDIR}/dysk"
     rm -f "${TARGET_DISK}" "${TEST_TMPDIR}/kernel-ready"; truncate -s 60G "${TARGET_DISK}"
@@ -109,6 +110,7 @@ _disk() {
         holes) layout+='start=8705MiB, size=10GiB\nstart=25089MiB\n' ;;
         dense) layout+='size=20GiB\n' ;;
         full)  layout+='size=100MiB, name=deleted\nname=someone-else\n'; gone=2 ;;
+        dos)   layout='label: dos\nstart=1MiB, size=512MiB, type=ef\nsize=20GiB, type=83\n' ;;
     esac
     printf '%b' "${layout}" | "${SFDISK}" -q "${TARGET_DISK}"
     if [[ -n "${gone}" ]]; then "${SFDISK}" -q --delete "${TARGET_DISK}" "${gone}"; fi
@@ -155,6 +157,17 @@ assert_eq "partition 3 shrunk first: the new partition is 2" \
     "mkfs.ext4 dysk2|ROOT=dysk2" "$(_run full)"
 assert_eq "and 3 has the requested size" "$(( 30000 * 2048 ))" \
     "$("${SFDISK}" --dump "${TEST_TMPDIR}/dysk" | sed -n 's|.*/dysk3 :.*size= *\([0-9]*\).*|\1|p')"
+
+# ---------------------------------------------------------------------------
+echo "=== Dual-boot: the new partition says what it is ==="
+
+# sfdisk takes a type of GPT for an MS-DOS table without a word and writes 0 there: "Empty".
+# To Windows and to other installers that is free space.
+_type_of_3() { "${SFDISK}" --dump "${TEST_TMPDIR}/dysk" | sed -n 's|.*/dysk3 :.*\(type=.*\)|\1|p' | sed 's/, uuid=[^,]*//'; }
+assert_eq "MS-DOS table: formatted as in GPT" "mkfs.ext4 dysk3|ROOT=dysk3" "$(_run dos)"
+assert_eq "... a Linux partition" "type=83" "$(_type_of_3)"
+assert_eq "... FAT32: one that Windows shows" "type=c" "$(FS=fat32 _run dos >/dev/null; _type_of_3)"
+assert_eq "GPT: as before" "type=${GPT_TYPE_LINUX}, name=\"linux\"" "$(_run dense >/dev/null; _type_of_3)"
 
 # ---------------------------------------------------------------------------
 echo "=== Dual-boot: refuse before formatting when the result is unclear ==="

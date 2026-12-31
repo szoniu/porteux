@@ -308,7 +308,7 @@ bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
 bash tests/test_untouched.sh     # Looking at partitions of others writes nothing
 bash tests/test_first_boot.sh    # The account made at the first start, also when the power goes out during it
-bash tests/test_swap_file.sh     # "Swap file" ends with a swap file
+bash tests/test_swap_file.sh     # Swap chosen in the wizard is on after the start: the file, and the partition next to another system
 bash tests/e2e/accounts.sh       # The same account with the real useradd and chpasswd (Docker)
 bash tests/e2e/look.sh           # ONLY in a test machine, as root: checksums of real filesystems after a look
 bash tests/test_fat32.sh         # FAT32: changes in a file, mount options, --resume, partition type
@@ -565,6 +565,8 @@ tail -f /tmp/porteux-installer.log
   (`bios_problem`, asked in preflight and by the wizard).
 - **Non-base locales need a module**: base glibc only has `C`/`en_US`. Selecting any other locale (pl_PL, de_DE, en_GB...) auto-downloads `08-multilanguage` (glibc-i18n) into the auto-loading `/porteux/modules/` (see `modules_ensure_locale_support`).
 - **Dual-boot root partition**: never guess the partition number after `sfdisk --append` (GPT gaps make `count+1` point at an existing partition) — detect the new device by diffing the partition table before/after (`sfdisk --dump`, not `lsblk`), then format. Anything other than exactly one new partition aborts (`_disk_resolve_appended_root`); there is no fallback to "the last one".
+- **The table of that disk can be MS-DOS, also in UEFI mode**: `sfdisk` takes a GPT type there without an error and writes 0, "Empty", which is
+  free space to Windows and to other installers. `disk_plan_dualboot` asks `_partition_table_of` first.
 - **FAT32: the changes are in `/porteux/changes.dat`** (porteux#5), because `finit` refuses a folder there (`is_posix_filesystem`) and silently keeps everything in RAM. The file is mounted at `/porteux/changes` during the installation, so the later phases need not know. ext4 for 3.0, **xfs for 2.x**: aufs in the kernel of 2.9 refuses the top directory of an ext4 ("on a remote filesystem") and the start ends in a rescue shell.
 - **FAT32 keeps no owners:** `cp -a` of the ISO fails (uid 1000), chmod is ignored without an error. The target is mounted with `umask=077`, and never on top of the mount of a PorteuX medium (uid 1000, open to all): a second mount gets the options of the first. In the installed system PorteuX itself mounts it `umask=0`, so any local user can change `changes.dat`; nothing can be done about that from here, the wizard says so.
 - **FAT32 and `--resume`:** nothing says who has written a file there, so it asks, and refuses with `--non-interactive`. `changes.dat` is always made anew: a planted one could have links into the live system. `fsck.fat -a`, where there is one, runs before that mount: after a power cut the FAT really is damaged (measured).
@@ -621,6 +623,8 @@ tail -f /tmp/porteux-installer.log
 - **PorteuX mounts every partition for writing at every start**, the live system and the installed one (`fstab()` in `finit` of the initrd; it asks for `nohd` and not for the documented `noauto`). Next to another system, or something nobody can look into, the installer puts `nohd from=UUID:<root>` into EVERY boot entry (`_leave_disks_alone_params`), only for releases with `boot/porteux/initrd.zst`. Then PorteuX lies under `/mnt/live/mnt/<dev>`, with a link to it in `/mnt` that it makes by itself, and `porteux-own-disks` in rc.local mounts the ESP where scripts look for it. Whoever looks for `/mnt/*` has to look there as well.
 - **No swap file on FAT32, none without room for it** (`SWAP_FILE_RESERVE_MIB`), and sizes are plain numbers of MiB: `dd count=4G` fills the disk.
 - **The swap file** is `/swapfile` on the partition of PorteuX; `/usr/local/sbin/porteux-swapfile` turns it on from rc.local, found by the UUID of the partition. Only with persistence.
+- **The swap partition** is turned on by PorteuX itself, from the list of disks that `nohd` leaves empty. Next to another system `/usr/local/sbin/porteux-swap-partition` does it from rc.local, only when `nohd` is in the boot line, and never when `blkid` calls it anything but `swap`: `swapon` writes over a hibernated session.
+- **A temporary file that root writes under a name derived from another one (`$tmp.new`) needs a directory of its own** (`mktemp -d`): everybody sees the names in `/tmp` and can put a link there first.
 - **The kernel of PorteuX has a driver called `ntfs`, and mount(8) asks only for `ntfs3`:** `mount_untouched` tries both, or Windows would be "unreadable".
 - **No system found on a partition means there is none.** Every subvolume of a btrfs is searched (`_os_releases`). What cannot be read is in `UNREADABLE_PARTITIONS` and takes `ERASE`, like LUKS.
 - The ISO is removed only after the `iso_extract` checkpoint is on the disk (`iso_cleanup`).
