@@ -206,25 +206,15 @@ ensure_dns() {
 has_terminal() { { : < /dev/tty; } 2>/dev/null; }
 
 # has_network — Check basic network connectivity
-# ICMP first (fast), then HTTPS fallback: many LANs/firewalls block outbound
-# ping but allow TCP 443 — and HTTPS is what we actually need to fetch the ISO.
+#
+# Ping is dropped in many networks. So port 443 of the server the installation needs: without
+# curl, which a live medium may not have, and without TLS, which fails when the clock is wrong.
+# The clock is set after this.
 has_network() {
     ping -c 1 -W 3 cloudflare.com &>/dev/null && return 0
     ping -c 1 -W 3 google.com &>/dev/null && return 0
-
-    # HTTPS fallback — probe the real download host (GitHub) plus a backup.
-    local url
-    if command -v curl &>/dev/null; then
-        for url in https://github.com https://cloudflare.com; do
-            curl -fsSL --max-time 5 -o /dev/null "${url}" &>/dev/null && return 0
-        done
-    fi
-    if command -v wget &>/dev/null; then
-        for url in https://github.com https://cloudflare.com; do
-            wget -q -T 5 -t 1 -O /dev/null "${url}" &>/dev/null && return 0
-        done
-    fi
-    return 1
+    timeout 8 bash -c 'exec 3<>/dev/tcp/github.com/443' &>/dev/null && return 0
+    timeout 8 bash -c 'exec 3<>/dev/tcp/cloudflare.com/443' &>/dev/null
 }
 
 # mount_untouched <partition> <fstype> <dir> [option] — Look at a filesystem of
@@ -398,6 +388,20 @@ _device_in_use() {
     compgen -G "${sys}/fs/btrfs/*/devices/${name}" >/dev/null || compgen -G "${sys}/class/block/${name}/holders/*" >/dev/null
 }
 
+# _sync_esp <directory> <phase> — To the disk with what the phase has written to the ESP
+#
+# Fails when the device refuses: the boot loader may be incomplete then, and nobody was told.
+# A sync that knows no -f is no error.
+_sync_esp() {
+    local why
+    if why=$(sync -f "$1" 2>&1); then return 0; fi
+    sync
+    if [[ "${why}" != *"nput/output error"* && "${why}" != *"o space left"* && "${why}" != *"ead-only file system"* ]]; then return 0; fi
+    ewarn "The EFI partition could not be written (${why##*: }). The boot loader on it may be incomplete — check the disk before rebooting"
+    skipped_step_record "Writing the EFI partition (phase $2): ${why##*: }. Check the disk"
+    return 1
+}
+
 # checkpoint_set — Mark a phase as completed
 #
 # What the checkpoint stands for goes to the disk first. After a power cut the
@@ -405,11 +409,14 @@ _device_in_use() {
 # would skip that phase. The ESP is a filesystem of its own.
 checkpoint_set() {
     local name="$1"
+    local esp_failed=0
     mkdir -p "${CHECKPOINT_DIR}"
     if [[ "${DRY_RUN:-0}" != "1" ]]; then
         sync -f "${CHECKPOINT_DIR}" 2>/dev/null || sync
-        if [[ -d "${MOUNTPOINT}/boot/efi" ]]; then sync -f "${MOUNTPOINT}/boot/efi" 2>/dev/null || true; fi
+        if [[ -d "${MOUNTPOINT}/boot/efi" ]] && ! _sync_esp "${MOUNTPOINT}/boot/efi" "${name}"; then esp_failed=1; fi
     fi
+    # The phase that writes there is not done: --resume has to repeat it
+    if [[ ${esp_failed} -eq 1 && "${name}" == "bootloader" ]]; then return 0; fi
     touch "${CHECKPOINT_DIR}/${name}"
     checkpoint_settle
     einfo "Checkpoint set: ${name}"

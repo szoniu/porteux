@@ -140,7 +140,9 @@ screen_progress() {
         einfo "[${idx}/${total}] ${phase_desc}..."
         _show_phase_status "${idx}" "${total}" "${phase_desc}"
 
-        maybe_exec "before_${phase_name}"
+        # Nothing is partitioned on a disk that is kept, and what a hook does to get one ready
+        # for that would be done to the installation on it
+        if [[ "${phase_name}" != "disks" || "${_KEEP_DISK}" != "1" ]]; then maybe_exec "before_${phase_name}"; fi
         _execute_phase "${phase_name}"
         maybe_exec "after_${phase_name}"
 

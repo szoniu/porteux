@@ -685,7 +685,7 @@ disk_execute_plan() {
 # 1 = the target was mounted by this process, so its exit trap may unmount it
 _TARGET_MOUNTED=0
 
-# _keep_mounts_here — What is mounted below the target stays out of other namespaces
+# _keep_mounts_here [r] — What is mounted below the target stays out of other namespaces
 #
 # systemd shares all mounts, and every service with a namespace of its own (udev,
 # NetworkManager and some twenty more) gets a copy. The copies of /dev and /sys were
@@ -693,7 +693,7 @@ _TARGET_MOUNTED=0
 # (void#56, seen with the installer of Slackware on a live medium of Fedora 45). Before
 # anything is mounted below.
 _keep_mounts_here() {
-    mount --make-private "${MOUNTPOINT}" 2>/dev/null || ewarn "Other programs of the live medium can keep the disk busy"
+    mount "--make-${1:-}private" "${MOUNTPOINT}" 2>/dev/null || ewarn "Other programs of the live medium can keep the disk busy"
 }
 
 # _prepare_fat_root — Before a FAT32 root is mounted
@@ -752,6 +752,8 @@ mount_filesystems() {
     # btrfs included: no subvolumes on purpose. PorteuX's initrd mounts every
     # partition without subvol= and looks for /porteux/porteux.cfg at the top
     # level, so data inside a @ subvolume would install fine and never boot.
+    # Mounted by somebody else, with what is below it
+    if mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then _keep_mounts_here r; fi
     # Each mount is skipped when it is there already: --resume gets here twice.
     if ! mountpoint -q "${MOUNTPOINT}" 2>/dev/null; then
         local -a opts=()

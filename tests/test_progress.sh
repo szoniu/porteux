@@ -200,6 +200,20 @@ assert_eq "nothing left over from writing it" "porteux-installer.conf" "$(comman
 assert_eq "interrupted while saving: the previous file is whole" "0 1" \
     "$(grep -c "HOSTNAME='changed'" "${T}/keep.conf" || true) $(grep -c '^# Version' "${T}/keep.conf")"
 
+echo "=== Hooks (porteux#8) ==="
+# The user's own scripts. In void and gentoo a dry run left them alone, elsewhere it ran them
+mkdir -p "${T}/hooks"
+for _h in {before,after}_{install,disks}; do
+    printf '#!/bin/sh\necho "%s" >> "%s/trace"\n' "${_h}" "${T}" > "${T}/hooks/${_h}.sh"; chmod +x "${T}/hooks/${_h}.sh"
+done
+_H="HOOKS_DIR=${T}/hooks"
+assert_contains "around the phase" "before_disks FORMAT mount after_disks" "$(_go full "" "" root yes "${_H}")"
+# What such a hook prepares a disk for does not happen: the installation is on it
+assert_eq "--resume partitions nothing: no before_disks" "after_disks" "$(_go resume users "${R}" root yes "${_H}" | grep -oE '(before|after)_disks' | paste -sd' ')"
+assert_eq "a dry run runs none" "0" "$(_go full "" "" root yes "${_H}" DRY_RUN=1 | grep -cE '(before|after)_' || true)"
+printf '#!/bin/sh\necho "at ${MOUNTPOINT:-none}" >> "%s/trace"\n' "${T}" > "${T}/hooks/before_disks.sh"
+assert_contains "it knows where the new system is mounted" "at ${MOUNTPOINT}" "$(export -n MOUNTPOINT; _go full "" "" root yes "${_H}")"
+
 echo ""
 echo "=== Results ==="
 echo "Passed: ${PASS}"

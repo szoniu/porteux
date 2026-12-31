@@ -468,6 +468,10 @@ main() {
                     # answers out from, so the wizard asks for them; the partitions
                     # are those that were found.
                     infer_config_from_partition "${RESUME_FOUND_PARTITION}" "${RESUME_FOUND_FSTYPE}" || true
+                    # Nobody is there to fill in the wizard
+                    if [[ "${NON_INTERACTIVE:-0}" == "1" ]]; then
+                        die "Found an interrupted installation on ${RESUME_FOUND_PARTITION}, but not all of its settings, and --non-interactive leaves nobody to ask. ${RESUME_CHANGED:-Nothing was changed.} Run ./install.sh --resume without it."
+                    fi
                     dialog_msgbox "Resume: Partial Recovery" \
                         "Found checkpoints on ${RESUME_FOUND_PARTITION}, but no configuration.\n\nPlease complete the wizard and choose the same disk.\nCompleted phases will be skipped automatically.${not_looked_into}" || true
                     run_configuration_wizard

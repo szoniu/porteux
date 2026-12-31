@@ -132,6 +132,13 @@ _fresh; mkdir -p "${T}/plain/photos" "${T}/plain/@home/jan"
 assert_eq "a clean btrfs without a system: nothing to say" "[]" "$(_scan)"
 _fresh; assert_eq "…an empty one as well" "[]" "$(_scan)"
 _system() { mkdir -p "${T}/plain/$1/etc"; echo "PRETTY_NAME=\"$2\"" > "${T}/plain/$1/etc/os-release"; }
+# A subvolume can lie deeper than one looks for directories
+btrfs() { [[ "$1 $2" != "subvolume list" ]] || printf '%s\n' "ID 256 gen 9 top level 5 path @data" "ID 257 gen 9 top level 256 path a/b/c/d/my system"; }
+_fresh; mkdir -p "${T}/plain/@data"; _system "a/b/c/d/my system" "Far away"
+assert_eq "a system in a subvolume six directories down" "[Far away]" "$(_scan)"
+_fresh; _system "a/b/c/d/my system" "Old copy"; _system @ "Here"
+assert_eq "…not looked for when one was found: snapshots are subvolumes too" "[Here]" "$(_scan)"
+unset -f btrfs
 for _sub in @ root @rootfs "my system" systems/arch .hidden; do
     _fresh; mkdir -p "${T}/plain/@home"; _system "${_sub}" Somebody
     assert_eq "a system in '${_sub}'" "[Somebody]" "$(_scan)"

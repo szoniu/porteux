@@ -309,6 +309,7 @@ bash tests/test_dualboot_partition.sh # Dual-boot: only the partition sfdisk cre
 bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after sfdisk, gum commas
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
 bash tests/test_untouched.sh     # Looking at partitions of others writes nothing
+bash tests/test_void47.sh        # From the list of void#47: disk labels, a lost terminal, no ping, ESP write errors, a root mounted before
 bash tests/test_modules.sh       # An extra package that cannot be had is left out and said, it does not end the installation
 bash tests/test_secrets.sh       # Presets: no password hashes unless asked for, readable for the owner only
 bash tests/test_first_boot.sh    # The account made at the first start, also when the power goes out during it
@@ -544,6 +545,9 @@ tail -f /tmp/porteux-installer.log
 - `(( var++ ))` at var=0 returns exit 1 under `set -e` — always add `|| true`
 - `lib/constants.sh` uses `: "${VAR:=default}"` instead of `readonly` so tests can override
 - `lib/protection.sh` checks `$_PORTEUX_INSTALLER` — tests must export this
+- **`dialog_text`, never `echo -e`**: `lsblk` writes the control characters of a label as `\x1b`, and `echo -e` made real ones of them. A disk could clear the screen above the question about ERASE
+- **A failed `read` from `/dev/tty` is no answer**: the terminal is gone. A list was asked for ever, and a field took its default
+- **`has_network` is a ping or port 443 of the server**, without curl and TLS: the clock is set later
 - `config_save` uses `${VAR@Q}` (bash 4.4+), creates files with `umask 077`
 - `config_load` sources only what `_config_plain_lines` lets through: known CONFIG_VARS whose VALUE is plain text as well
   (`'…'`, `$'…'`, `"…"` with nothing to expand, a plain word). One other line and nothing of the file is loaded. Checking
