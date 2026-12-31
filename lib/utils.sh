@@ -202,6 +202,9 @@ ensure_dns() {
     fi
 }
 
+# has_terminal — Is there anybody to ask? The terminal and not stdin: the dialogs read from it
+has_terminal() { { : < /dev/tty; } 2>/dev/null; }
+
 # has_network — Check basic network connectivity
 # ICMP first (fast), then HTTPS fallback: many LANs/firewalls block outbound
 # ping but allow TCP 443 — and HTTPS is what we actually need to fetch the ISO.

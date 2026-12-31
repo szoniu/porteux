@@ -474,7 +474,8 @@ set_password() {
     # Done with this one: tried again for the other, it would set back a password changed since.
     # First the new /etc/shadow has to be on the disk.
     sync
-    ( umask 077; printf '%s' "$others" > "$ACCOUNTS.new" ) && mv -f "$ACCOUNTS.new" "$ACCOUNTS"
+    # Then this list, before it takes the place of the only other copy.
+    ( umask 077; printf '%s' "$others" > "$ACCOUNTS.new" ) && sync && mv -f "$ACCOUNTS.new" "$ACCOUNTS"
 }
 
 # Ensure dirs useradd touches actually exist (PorteuX module trims some).

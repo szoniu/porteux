@@ -372,16 +372,22 @@ _adopt_found_installation() {
 # rule. The disk would be erased, and then nobody could log in. What is answered here stays
 # in memory and in the copy on the new system: the file is somebody's preset.
 require_account() {
-    if [[ "${DRY_RUN}" == "1" ]] || ! _account_vars_missing || checkpoint_reached "users"; then return 0; fi
-    if [[ "${NON_INTERACTIVE:-0}" == "1" ]]; then
-        die "${CONFIG_FILE} has no account in it (${ACCOUNT_VARS[*]}), so nobody could log in to the new system. Nothing was changed. Without --non-interactive the installer asks for it."
+    # Without saved changes PorteuX has no account but its own
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then return 0; fi
+    if [[ "${DRY_RUN}" == "1" ]] || ! _account_vars_missing; then return 0; fi
+    # Without a terminal every question would answer itself
+    if [[ "${NON_INTERACTIVE:-0}" == "1" ]] || ! has_terminal; then
+        die "${CONFIG_FILE} has no account in it (${ACCOUNT_VARS[*]}), so nobody could log in to the new system. Nothing was changed. On a terminal, without --non-interactive, the installer asks for it."
     fi
     dialog_msgbox "No Account in This File" \
         "${CONFIG_FILE}\nhas no passwords, or no user. Presets are saved without passwords.\n\nThe next questions are about that. Nothing is changed on the disk before they are answered." || true
-    # Enter in an empty field leaves it empty
-    while _account_vars_missing; do
+    local tries
+    for tries in 1 2 3; do
         screen_user_config || die "Without an account nobody could log in. Nothing was changed."
+        # Enter in an empty field leaves it empty
+        if ! _account_vars_missing; then return 0; fi
     done
+    die "There is still no password for root or the user. The reason may be in ${LOG_FILE}. Nothing was changed."
 }
 
 # --- Entry point ---

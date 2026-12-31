@@ -112,6 +112,10 @@ assert_eq "without saved changes the hashes are not written at all, and that is 
 ROOT_PASSWORD_HASH='$6$b$NEW' USERNAME=jan USER_PASSWORD_HASH='$6$b$NEW' system_create_users >/dev/null 2>&1
 assert_eq "the phase done again by --resume: the new ones, once" "2 0" "$(grep -c 'NEW' "${hashes:-/dev/null}" || true) $(grep -cE 'ROOT|JAN' "${hashes:-/dev/null}" || true)"
 
+# The list with one name less replaces the only copy: on xfs its name can get to the disk first
+_fresh; stub sync "echo \"sync \$(cut -d: -f1 ${R}/etc/.porteux-installer-accounts.new 2>/dev/null) of \$(cut -d: -f1 ${R}/etc/.porteux-installer-accounts | paste -sd, -)\" >> ${T}/calls"
+assert_eq "the shorter list is on the disk before it replaces the longer one" "sync jan of root,jan" "$(_start 1000 | tr '|' '\n' | grep 'sync jan')"
+
 echo "=== Results ==="
 echo "Passed: ${PASS}"
 echo "Failed: ${FAIL}"
