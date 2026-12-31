@@ -59,7 +59,7 @@ Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi ob
 | Opcja | Opis |
 |---|---|
 | `--config FILE` | Użyj podanego pliku konfiguracji |
-| `--dry-run` | Symulacja bez destrukcyjnych operacji |
+| `--dry-run` | Symulacja bez destrukcyjnych operacji; działa też obok trwającej instalacji, z logiem `/tmp/porteux-installer-dry-run.log` |
 | `--force` | Kontynuuj mimo nieudanych sprawdzeń |
 | `--non-interactive` | Przerwij przy błędzie (bez menu naprawczego) |
 
