@@ -211,8 +211,14 @@ assert_contains "around the phase" "before_disks FORMAT mount after_disks" "$(_g
 # What such a hook prepares a disk for does not happen: the installation is on it
 assert_eq "--resume partitions nothing: no before_disks" "after_disks" "$(_go resume users "${R}" root yes "${_H}" | grep -oE '(before|after)_disks' | paste -sd' ')"
 assert_eq "a dry run runs none" "0" "$(_go full "" "" root yes "${_H}" DRY_RUN=1 | grep -cE '(before|after)_' || true)"
-printf '#!/bin/sh\necho "at ${MOUNTPOINT:-none}" >> "%s/trace"\n' "${T}" > "${T}/hooks/before_disks.sh"
-assert_contains "it knows where the new system is mounted" "at ${MOUNTPOINT}" "$(export -n MOUNTPOINT; _go full "" "" root yes "${_H}")"
+# In a config file there is no "export", and a hook is a program of its own
+printf '#!/bin/sh\necho "at ${MOUNTPOINT:-none} ${TARGET_DISK:-none} ${ROOT_PASSWORD_HASH:-no-hash}" >> "%s/trace"\n' "${T}" > "${T}/hooks/before_disks.sh"
+assert_contains "it knows the settings and where the new system is, and no password hash" "at ${MOUNTPOINT} /dev/x no-hash" \
+    "$(export -n MOUNTPOINT TARGET_DISK; export ROOT_PASSWORD_HASH='$6$secret'; _go full "" "" root yes "${_H}")"
+# --install once more after a finished installation: the disk is still that of a whole system
+printf '#!/bin/sh\necho WIPED >> "%s/trace"\n' "${T}" > "${T}/hooks/before_disks.sh"
+assert_eq "not before somebody has typed ERASE" "0" "$(HAS="disks finalize" _go install "" "" root yes "${_H}" | grep -c WIPED || true)"
+assert_eq "…typed: it runs, once" "1" "$(HAS="disks finalize" _go install "" "" root yes TYPED=ERASE "${_H}" | grep -o WIPED | wc -l)"
 
 echo ""
 echo "=== Results ==="

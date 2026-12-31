@@ -17,7 +17,9 @@ _log() {
 
     # Log to stderr (with colors if terminal)
     if [[ -t 2 ]]; then
-        echo -e "${color}[${level}]${RESET} ${msg}" >&2
+        # Of the message only \n means something. echo -e also turned the \x1b in the model of a disk,
+        # as lsblk writes it, into an escape that could clear the screen.
+        printf '%b[%s]%b %s\n' "${color}" "${level}" "${RESET}" "${msg//\\n/$'\n'}" >&2
     else
         echo "[${level}] ${msg}" >&2
     fi

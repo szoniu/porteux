@@ -633,10 +633,12 @@ _os_releases() {
 # _os_releases stops at four directories, and a subvolume can be anywhere. Asked only when
 # that has found nothing: snapshots are subvolumes too, and their systems are old copies.
 _os_releases_in_subvolumes() {
-    local path
+    local path list
+    # Not read is not the same as empty
+    list=$(btrfs subvolume list "$1" 2>/dev/null) || return 1
     while IFS= read -r path; do
         if [[ -n "${path}" && ( -e "$1/${path}/etc/os-release" || -L "$1/${path}/etc/os-release" ) ]]; then echo "./${path}/etc/os-release"; fi
-    done < <(btrfs subvolume list "$1" 2>/dev/null | sed -n 's/^ID [0-9]* gen [0-9]* top level [0-9]* path //p')
+    done < <(sed -n 's/^ID [0-9]* gen [0-9]* top level [0-9]* path //p' <<< "${list}")
 }
 
 # _os_name <directory> <file> — PRETTY_NAME from the os-release found there, or nothing
@@ -685,7 +687,7 @@ _detect_linux_on_partition() {
 
     names="${DETECTED_OSES[${part}]:-}"    # from the first look at a btrfs
     files=$(_os_releases "${tmp_mount}" "${depth}") || unclear=1
-    if [[ -z "${files}" && "${option}" == "subvolid=5" ]]; then files=$(_os_releases_in_subvolumes "${tmp_mount}"); fi
+    if [[ -z "${files}" && "${option}" == "subvolid=5" ]]; then files=$(_os_releases_in_subvolumes "${tmp_mount}") || unclear=1; fi
     while IFS= read -r file; do
         [[ -n "${file}" ]] || continue
         name=$(_os_name "${tmp_mount}" "${file}")
@@ -868,5 +870,5 @@ get_hardware_summary() {
     else
         summary+="Detected operating systems: none\n"
     fi
-    echo -e "${summary}"
+    printf '%s\n' "${summary//\\n/$'\n'}"
 }

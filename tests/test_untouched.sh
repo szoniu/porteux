@@ -128,6 +128,7 @@ assert_eq "cannot be mounted" " /dev/x6 /dev/x7" "${UNREADABLE_PARTITIONS}"
 truncate -s 0 "${T}/btrfs.img"; truncate -s 1M "${T}/btrfs.img"
 lsblk() { echo "${T}/btrfs.img btrfs"; }; eval "$(declare -f detect_esp | sed '1s/detect_esp/_detect_esp/')"; detect_bitlocker() { :; }; detect_esp() { :; }; ESP_PARTITIONS=()
 _scan() { detect_installed_oses >/dev/null 2>&1; echo "[${DETECTED_OSES[${T}/btrfs.img]:-}]${UNREADABLE_PARTITIONS}"; }
+btrfs() { :; }    # the real one refuses: this is no btrfs
 _fresh; mkdir -p "${T}/plain/photos" "${T}/plain/@home/jan"
 assert_eq "a clean btrfs without a system: nothing to say" "[]" "$(_scan)"
 _fresh; assert_eq "…an empty one as well" "[]" "$(_scan)"
@@ -138,7 +139,10 @@ _fresh; mkdir -p "${T}/plain/@data"; _system "a/b/c/d/my system" "Far away"
 assert_eq "a system in a subvolume six directories down" "[Far away]" "$(_scan)"
 _fresh; _system "a/b/c/d/my system" "Old copy"; _system @ "Here"
 assert_eq "…not looked for when one was found: snapshots are subvolumes too" "[Here]" "$(_scan)"
-unset -f btrfs
+btrfs() { [[ "$1 $2" != "subvolume list" ]]; }
+_fresh; mkdir -p "${T}/plain/@data"
+assert_eq "the list cannot be read: that is not the same as nothing there" "[Unreadable filesystem — contents unknown] ${T}/btrfs.img" "$(_scan)"
+btrfs() { :; }
 for _sub in @ root @rootfs "my system" systems/arch .hidden; do
     _fresh; mkdir -p "${T}/plain/@home"; _system "${_sub}" Somebody
     assert_eq "a system in '${_sub}'" "[Somebody]" "$(_scan)"

@@ -693,6 +693,11 @@ _TARGET_MOUNTED=0
 # (void#56, seen with the installer of Slackware on a live medium of Fedora 45). Before
 # anything is mounted below.
 _keep_mounts_here() {
+    # Others have a copy of an ESP that is there already. Cut off now, they would keep it for ever.
+    # Taken down first it goes from there too, and mount_filesystems mounts it again.
+    if [[ "${1:-}" == "r" && "$(findmnt -n -o PROPAGATION "${MOUNTPOINT}" 2>/dev/null || true)" == *shared* ]]; then
+        umount "${MOUNTPOINT}/boot/efi" 2>/dev/null || true
+    fi
     mount "--make-${1:-}private" "${MOUNTPOINT}" 2>/dev/null || ewarn "Other programs of the live medium can keep the disk busy"
 }
 

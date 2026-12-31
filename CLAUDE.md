@@ -548,6 +548,9 @@ tail -f /tmp/porteux-installer.log
 - **`dialog_text`, never `echo -e`**: `lsblk` writes the control characters of a label as `\x1b`, and `echo -e` made real ones of them. A disk could clear the screen above the question about ERASE
 - **A failed `read` from `/dev/tty` is no answer**: the terminal is gone. A list was asked for ever, and a field took its default
 - **`has_network` is a ping or port 443 of the server**, without curl and TLS: the clock is set later
+- **A write error on the ESP stops the installation** (`_sync_esp`). It went on to the end and wrote `finalize`, after which `--resume` refuses, and the system did not start. musl says "I/O error", glibc "Input/output error"
+- **`before_disks` runs after the questions about a finished system, right before `disk_execute_plan`**, never with `--resume` or in a dry run. A hook that wipes the disk did so before anybody had typed `ERASE`
+- **A root mounted before the start:** the ESP is unmounted first, then `--make-rprivate`. Cut off with the ESP mounted, services of the live medium keep a copy of it for ever (measured with two namespaces)
 - `config_save` uses `${VAR@Q}` (bash 4.4+), creates files with `umask 077`
 - `config_load` sources only what `_config_plain_lines` lets through: known CONFIG_VARS whose VALUE is plain text as well
   (`'…'`, `$'…'`, `"…"` with nothing to expand, a plain word). One other line and nothing of the file is loaded. Checking

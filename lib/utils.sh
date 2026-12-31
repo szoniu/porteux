@@ -390,16 +390,15 @@ _device_in_use() {
 
 # _sync_esp <directory> <phase> — To the disk with what the phase has written to the ESP
 #
-# Fails when the device refuses: the boot loader may be incomplete then, and nobody was told.
-# A sync that knows no -f is no error.
+# Stops when the device refuses: the boot loader may be incomplete. Going on ended with a system
+# that does not start and with the checkpoint `finalize`, after which --resume does nothing.
+# "I/O error" is what musl calls it. A sync that knows no -f is no error.
 _sync_esp() {
     local why
-    if why=$(sync -f "$1" 2>&1); then return 0; fi
+    if why=$(LC_ALL=C sync -f "$1" 2>&1); then return 0; fi
     sync
-    if [[ "${why}" != *"nput/output error"* && "${why}" != *"o space left"* && "${why}" != *"ead-only file system"* ]]; then return 0; fi
-    ewarn "The EFI partition could not be written (${why##*: }). The boot loader on it may be incomplete — check the disk before rebooting"
-    skipped_step_record "Writing the EFI partition (phase $2): ${why##*: }. Check the disk"
-    return 1
+    if [[ "${why}" != *"nput/output error"* && "${why}" != *"I/O error"* && "${why}" != *"o space left"* && "${why}" != *"ead-only file system"* ]]; then return 0; fi
+    die "The EFI partition could not be written in the phase \"$2\" (${why##*: }), so the boot loader on it may be incomplete. What is installed so far is kept. Check the disk, then run ./install.sh --resume: it repeats this phase."
 }
 
 # checkpoint_set — Mark a phase as completed
@@ -409,14 +408,11 @@ _sync_esp() {
 # would skip that phase. The ESP is a filesystem of its own.
 checkpoint_set() {
     local name="$1"
-    local esp_failed=0
     mkdir -p "${CHECKPOINT_DIR}"
     if [[ "${DRY_RUN:-0}" != "1" ]]; then
         sync -f "${CHECKPOINT_DIR}" 2>/dev/null || sync
-        if [[ -d "${MOUNTPOINT}/boot/efi" ]] && ! _sync_esp "${MOUNTPOINT}/boot/efi" "${name}"; then esp_failed=1; fi
+        if [[ -d "${MOUNTPOINT}/boot/efi" ]]; then _sync_esp "${MOUNTPOINT}/boot/efi" "${name}"; fi
     fi
-    # The phase that writes there is not done: --resume has to repeat it
-    if [[ ${esp_failed} -eq 1 && "${name}" == "bootloader" ]]; then return 0; fi
     touch "${CHECKPOINT_DIR}/${name}"
     checkpoint_settle
     einfo "Checkpoint set: ${name}"

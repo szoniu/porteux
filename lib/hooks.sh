@@ -5,6 +5,22 @@ source "${LIB_DIR}/protection.sh"
 # Hooks directory
 HOOKS_DIR="${HOOKS_DIR:-${SCRIPT_DIR}/hooks}"
 
+# _run_hook <file> — With the settings in its environment, as the examples promise
+#
+# A config file has no "export" in it, so with --install and --resume there was no TARGET_DISK.
+# The password hashes are nothing for a script that may write what it sees to a log.
+_run_hook() {
+    local var
+    (
+        export MOUNTPOINT LOG_FILE
+        for var in "${CONFIG_VARS[@]}"; do
+            if [[ "${var}" == *PASSWORD_HASH ]]; then export -n "${var?}"
+            elif [[ -n "${!var+x}" ]]; then export "${var?}"; fi
+        done
+        exec "$1"
+    )
+}
+
 # maybe_exec — Execute a hook if it exists
 # Usage: maybe_exec 'before_disks'
 # Looks for: hooks/before_disks.sh or hooks/before_disks/
@@ -19,13 +35,10 @@ maybe_exec() {
         return 0
     fi
 
-    # A program of its own: what it is to know has to be in the environment
-    export MOUNTPOINT LOG_FILE
-
     # Single file hook
     if [[ -f "${hook_file}" && -x "${hook_file}" ]]; then
         einfo "Running hook: ${hook_name}"
-        if ! "${hook_file}"; then
+        if ! _run_hook "${hook_file}"; then
             ewarn "Hook failed: ${hook_name} (continuing)"
         fi
         return 0
@@ -37,7 +50,7 @@ maybe_exec() {
         for f in "${hook_dir}"/*.sh; do
             [[ -f "${f}" && -x "${f}" ]] || continue
             einfo "Running hook: ${hook_name}/$(basename "${f}")"
-            if ! "${f}"; then
+            if ! _run_hook "${f}"; then
                 ewarn "Hook failed: ${hook_name}/$(basename "${f}") (continuing)"
             fi
         done
