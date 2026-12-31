@@ -70,7 +70,7 @@ Zainstalowany PorteuX robi to samo przy każdym starcie. Gdy instalator widzi ob
 3. **Sprzęt** — automatyczna detekcja CPU, GPU, dysków, peryferiów
 4. **Dysk** — wybór dysku docelowego, schemat partycji (auto/dual-boot/manual)
 5. **System plików** — ext4 (zalecany), FAT32 ([kiedy warto](#fat32-kiedy-warto-a-kiedy-lepiej-ext4)), btrfs (bez subwolumenów, bo initrd PorteuX ich nie szuka), XFS
-6. **Swap** — brak, partycja, plik
+6. **Swap** — brak, partycja (nie przy dual-boocie), plik (nie na FAT32)
 7. **Desktop** — 8 wariantów: KDE, Xfce, LXQt, Cinnamon, MATE, GNOME, LXDE, COSMIC
 8. **GPU** — konfiguracja sterowników, opcjonalny moduł NVIDIA
 9. **Serwer graficzny** — auto / Wayland / X11 (COSMIC tylko Wayland; XFCE/MATE/Cinnamon/LXDE tylko X11)

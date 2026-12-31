@@ -334,6 +334,10 @@ validate_config() {
     if [[ "${SWAP_TYPE:-}" == "file" && "${FILESYSTEM:-}" == "fat32" ]]; then
         errors+=("SWAP_TYPE=file does not work on FILESYSTEM=fat32")
     fi
+    # A preset goes past the screen that does not offer it
+    if [[ "${SWAP_TYPE:-}" == "partition" ]] && ! swap_partition_is_made; then
+        errors+=("SWAP_TYPE=partition does not work with PARTITION_SCHEME=dual-boot, which adds only the root partition. Choose a swap file, or none")
+    fi
 
     if [[ "${FILESYSTEM:-}" == "fat32" && "${PERSISTENCE_MODE:-changes}" == "changes" && -n "${PERSISTENCE_SIZE_MIB:-}" ]] && \
        ! changes_file_size_ok "${PERSISTENCE_SIZE_MIB}" "${CHANGES_FILE_MAX_MIB}"; then

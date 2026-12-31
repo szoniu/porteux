@@ -324,6 +324,14 @@ _disk_plan_dualboot_root() {
     esac
 }
 
+# swap_partition_is_made — Does this scheme end with a swap partition?
+#
+# Dual-boot adds the root and nothing else. An installation continued by --resume can
+# have one already.
+swap_partition_is_made() {
+    [[ "${PARTITION_SCHEME:-auto}" != "dual-boot" ]] || resuming_in_wizard
+}
+
 # disk_plan_dualboot — Generate dual-boot partitioning plan
 disk_plan_dualboot() {
     local disk="${TARGET_DISK}"

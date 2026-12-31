@@ -5,8 +5,9 @@ source "${LIB_DIR}/protection.sh"
 screen_swap_config() {
     local choice current="${SWAP_TYPE:-none}" none="off" partition="off" file="off"
     case "${current}" in partition) partition="on" ;; file) file="on" ;; *) none="on" ;; esac
-    local -a items=("none" "No swap (PorteuX is lightweight)" "${none}"
-        "partition" "Swap partition (traditional disk swap)" "${partition}")
+    local -a items=("none" "No swap (PorteuX is lightweight)" "${none}")
+    if swap_partition_is_made; then items+=("partition" "Swap partition (traditional disk swap)" "${partition}")
+    elif [[ "${partition}" == "on" ]]; then items[2]="on"; fi
     # Linux does not swap to a file on FAT
     if [[ "${FILESYSTEM:-}" != "fat32" ]]; then items+=("file" "Swap file on root partition" "${file}")
     elif [[ "${file}" == "on" ]]; then items[2]="on"; fi

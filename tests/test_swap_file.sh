@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
 export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" DATA_DIR="${SCRIPT_DIR}/data" LOG_FILE="${T}/log" SKIPPED_LOG="${T}/skipped" DRY_RUN=0
 : > "${LOG_FILE}"
-for _m in constants logging utils system; do source "${LIB_DIR}/${_m}.sh"; done
+for _m in constants logging utils resume disk system; do source "${LIB_DIR}/${_m}.sh"; done
 
 PASS=0
 FAIL=0
@@ -52,6 +52,26 @@ _screen() { ( source "${SCRIPT_DIR}/tui/swap_config.sh"; printf '%s\n' "$@" > "$
 assert_eq "the screen asks until it is a number" "2048 2" "$(_screen 2G 0 2048)"
 FILESYSTEM=fat32 _screen 1 >/dev/null
 assert_eq "…and does not offer a file on FAT" "0" "$(grep -c 'Swap file' "${T}/offered" || true)"
+# _offers [VAR=value...] — what the screen offers, with a * at what it starts from
+_offers() {
+    ( unset RESUME_FOUND_PARTITION SWAP_TYPE; for v in "$@"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done; same_device() { [[ "$1" == "$2" ]]; }; whole_disk_of() { echo "${1%[0-9]}"; }
+      source "${SCRIPT_DIR}/tui/swap_config.sh"; : > "${T}/offered"
+      dialog_radiolist() { shift; while [[ $# -gt 0 ]]; do if [[ "$3" == on ]]; then echo "*$1"; else echo "$1"; fi; shift 3; done > "${T}/offered"; return 1; }
+      screen_swap_config >/dev/null 2>&1 || true; paste -sd' ' "${T}/offered" )
+}
+assert_eq "a swap partition: with the whole disk and by hand" "*none partition file, none *partition file" "$(_offers PARTITION_SCHEME=auto), $(_offers PARTITION_SCHEME=manual SWAP_TYPE=partition)"
+# The dual-boot scheme adds the root and nothing else
+assert_eq "…not next to another system, where none is made" "*none file" "$(_offers PARTITION_SCHEME=dual-boot)"
+assert_eq "…one chosen before the scheme: none, never a list without a choice" "*none file" "$(_offers PARTITION_SCHEME=dual-boot SWAP_TYPE=partition)"
+assert_eq "…on FAT32 only 'none' is left" "*none" "$(_offers PARTITION_SCHEME=dual-boot SWAP_TYPE=partition FILESYSTEM=fat32)"
+assert_eq "--resume: the disk can have one already" "none *partition file" "$(_offers PARTITION_SCHEME=dual-boot SWAP_TYPE=partition RESUME_FOUND_PARTITION=/dev/sda2 ROOT_PARTITION=/dev/sda2 TARGET_DISK=/dev/sda)"
+assert_eq "…another disk chosen there is a new installation" "*none file" "$(_offers PARTITION_SCHEME=dual-boot RESUME_FOUND_PARTITION=/dev/sda2 ROOT_PARTITION= TARGET_DISK=/dev/sdb)"
+# A preset goes past the screen, and the summary would promise what nobody makes
+_preset() { ( unset RESUME_FOUND_PARTITION; same_device() { [[ "$1" == "$2" ]]; }; whole_disk_of() { echo "${1%[0-9]}"; }; source "${LIB_DIR}/config.sh"; for v in SWAP_TYPE=partition SWAP_SIZE_MIB=4096 "$@"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done
+              out=$(validate_config 2>/dev/null || true); grep -o 'SWAP_TYPE=partition does not work with PARTITION_SCHEME=dual-boot' <<< "${out}" || echo fine ); }
+assert_eq "a preset with a swap partition: stopped before the summary" "SWAP_TYPE=partition does not work with PARTITION_SCHEME=dual-boot" "$(_preset PARTITION_SCHEME=dual-boot)"
+assert_eq "…only there" "fine fine fine" "$(_preset PARTITION_SCHEME=auto) $(_preset PARTITION_SCHEME=manual) $(_preset PARTITION_SCHEME=dual-boot SWAP_TYPE=file)"
+assert_eq "…and not when an installation is continued" "fine" "$(_preset PARTITION_SCHEME=dual-boot RESUME_FOUND_PARTITION=/dev/sda2 ROOT_PARTITION=/dev/sda2 TARGET_DISK=/dev/sda)"
 echo "=== --resume ==="
 _after() { ( mkdir -p "${T}/mnt"; export MOUNTPOINT="${T}/mnt"; SWAP_TYPE="$1"; rm -f "${T}/mnt/swapfile"; [[ -z "${2:-}" ]] || : > "${T}/mnt/swapfile"; if checkpoint_validate system_config; then echo done; else echo again; fi ); }
 assert_eq "chosen only in this run: the phase that makes it runs again" "again done done" "$(_after file) $(_after file there) $(_after none)"
