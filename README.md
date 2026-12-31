@@ -18,7 +18,7 @@ PorteuX to szybka, modularna i przenośna dystrybucja oparta na Slackware curren
 - **Pamięć RAM**: 2+ GB (4+ GB dla Copy to RAM)
 - **Dysk**: 4+ GB wolnego miejsca
 - **Internet** (do pobrania ISO)
-- **Bootowalny pendrive** z dowolnym Linux Live ISO (do uruchomienia instalatora). Na nośniku bez `xz` (np. Void base) zabraknie w systemie paczek `iso-codes`, `sound-theme-freedesktop` i `gnome-keyring`; instalator mówi o tym przed podziałem dysku i na końcu
+- **Bootowalny pendrive** z dowolnym Linux Live ISO (do uruchomienia instalatora). Na nośniku bez `xz` (np. Void base) zabraknie w systemie paczek `iso-codes`, `sound-theme-freedesktop` i `gnome-keyring`; instalator pyta o to przed podziałem dysku i przypomina na końcu
 - **UEFI** lub **BIOS** (w trybie BIOS PorteuX zajmuje cały dysk; obok innego systemu instaluje się tylko w UEFI)
 
 ## Szybki start

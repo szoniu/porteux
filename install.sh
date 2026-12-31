@@ -325,10 +325,6 @@ preflight_checks() {
     # Ensure required tools are available
     if [[ "${DRY_RUN}" != "1" ]]; then
         check_dependencies
-        # Not a reason to stop: only the extra packages of the desktop come packed with it
-        if ! command -v xz &>/dev/null && ! checkpoint_reached "optional_modules"; then
-            ewarn "A live medium without xz: iso-codes and sound-theme-freedesktop (GNOME, Cinnamon, MATE: gnome-keyring too) will be left out. To have them, stop now, install xz and start again."
-        fi
     fi
 
     if [[ "${DRY_RUN}" != "1" ]]; then sync_clock; fi
@@ -345,6 +341,17 @@ preflight_checks() {
         if [[ -n "${problem}" ]]; then die "${problem} Nothing was changed."; fi
         problem=$(bios_size_note)
         if [[ -n "${problem}" ]]; then ewarn "${problem}"; fi
+    fi
+
+    # Not a reason to refuse, but to ask while the disk is as it was: a line on the screen
+    # would be gone before anybody has read it
+    problem=$(desktop_extras_problem)
+    if [[ -n "${problem}" && "${DRY_RUN}" != "1" ]] && ! checkpoint_reached "optional_modules"; then
+        ewarn "${problem}"
+        if [[ "${NON_INTERACTIVE:-0}" != "1" ]] && ! dialog_yesno "Go On Without Them?" \
+            "${problem}\n\nThe rest of the system works without them. Go on?\n\nNo = stop now, nothing has been changed. Install what is missing and start again."; then
+            die "Stopped. Nothing was changed."
+        fi
     fi
 
     einfo "Preflight checks passed"

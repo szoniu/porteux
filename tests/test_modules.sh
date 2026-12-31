@@ -14,10 +14,12 @@ assert_eq() {
     else echo "  FAIL: $1 — expected '$2', got '$3'"; (( FAIL++ )) || true; fi
 }
 
+# KEEP=1 _phase: goes on with what an interrupted run has left
 # _phase [shell code to run first] — The phase as the installer runs it: "goes on" or the exit
 # code, then what is said to have been left out
 _phase() {
-    rm -rf "${T:?}"/{mnt,skipped,calls,log,tmp}; mkdir -p "${T}/mnt" "${T}/tmp"; : > "${T}/calls"
+    if [[ -z "${KEEP:-}" ]]; then rm -rf "${T:?}"/{mnt,skipped}; fi
+    rm -rf "${T:?}"/{calls,log,tmp}; mkdir -p "${T}/mnt" "${T}/tmp"; : > "${T}/calls"
     set +e
     ( set -euo pipefail; shopt -s inherit_errexit
       export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" DATA_DIR="${SCRIPT_DIR}/data" LOG_FILE="${T}/log" SKIPPED_LOG="${T}/skipped" \
@@ -29,8 +31,8 @@ _phase() {
           while [[ $# -gt 0 ]]; do if [[ "$1" == -o ]]; then out="$2"; fi; shift; done
           if [[ -n "${out}" ]]; then echo "get ${out##*/}" >> "${T}/calls"; : > "${out}"; else echo "${list}"; fi
       }
-      tar() { mkdir -p "${@: -1}/usr/share"; echo data > "${@: -1}/usr/share/file"; }
-      mksquashfs() { echo module > "$2"; }
+      tar() { mkdir -p "${*: -1}/usr/share"; echo data > "${*: -1}/usr/share/file"; }
+      mksquashfs() { echo module > "$2"; }; xz() { :; }
       eval "${1:-}"
       modules_download_optional
     ) >/dev/null 2>"${T}/screen"
@@ -58,10 +60,33 @@ assert_eq "only one of them is missing on the server" "goes on, left out: sound-
     "$(_phase 'curl() { local a="$*"; if [[ "${a}" == *" -o "* ]]; then : > "$(sed "s/.* -o \([^ ]*\).*/\1/" <<< "${a}")"; else echo "\"iso-codes-4.20.1-noarch-2.txz\""; fi; }')"
 
 # Then the paths would start at /, and the package would be unpacked into /root of the live system
-assert_eq "no temporary directory: nothing is unpacked anywhere" "${BOTH}" "$(_phase 'mktemp() { return 1; }; mkdir() { [[ "${@: -1}" != /root* ]] || echo "mkdir ${*: -1}" >> "${T}/calls"; command mkdir "$@"; }; tar() { echo "tar $*" >> "${T}/calls"; }')"
+assert_eq "no temporary directory: nothing is unpacked anywhere" "${BOTH}" "$(_phase 'mktemp() { return 1; }; mkdir() { if [[ "${*: -1}" == /root* ]]; then echo "mkdir ${*: -1}" >> "${T}/calls"; else command mkdir "$@"; fi; }; tar() { echo "tar $*" >> "${T}/calls"; }')"
 assert_eq "…and no directory is made in /root" "" "$(cat "${T}/calls")"
 assert_eq "a module cut off half way (the disk is full) does not stay" "goes on" "$(_phase 'PERSISTENCE_MODE=changes; mksquashfs() { echo half > "$2"; return 1; }')"
 assert_eq "…it would be loaded at every start" "" "$(_modules)"
+
+assert_eq "GNOME needs one more" "goes on, left out: iso-codes sound-theme-freedesktop gnome-keyring" "$(_phase 'DESKTOP_VARIANT=gnome; curl() { return 6; }')"
+assert_eq "no xz: said, and nothing is downloaded in vain" "${BOTH}|2|0" \
+    "$(_phase 'unset -f xz; command() { [[ "$*" != "-v xz" ]] && builtin command "$@"; }')|$(grep -c 'without xz' "${T}/screen" || true)|$(wc -l < "${T}/calls")"
+assert_eq "a name from the server that leads out of the directory is not taken" "${BOTH}|0" \
+    "$(_phase 'curl() { if [[ "$*" == *" -o "* ]]; then echo "get" >> "${T}/calls"; else echo "\"iso-codes-4/../../../x.txz\""; fi; }')|$(wc -l < "${T}/calls")"
+
+echo "=== The disk is full ==="
+FULL='PERSISTENCE_MODE=changes; mksquashfs() { echo half > "$2"; return 1; }; cp() { command mkdir -p "${*: -1}/usr/share"; echo ha > "${*: -1}/usr/share/file"; return 1; }'
+assert_eq "left out" "${BOTH}" "$(_phase "${FULL}")"
+assert_eq "…without a trace: half of a file would be there in the running system" "" "$(find "${T}/mnt" -type f)"
+
+echo "=== Interrupted and resumed ==="
+# The power goes out while mksquashfs writes the first one
+_phase 'mksquashfs() { echo half > "$2"; exit 9; }' >/dev/null
+assert_eq "what was cut off is not taken for a module" "goes on|module" "$(KEEP=1 _phase)|$(cat "${T}"/mnt/porteux/modules/iso-codes*.xzm)"
+assert_eq "…and nothing else is left of it" "iso-codes-4.20.1-noarch-2.xzm sound-theme-freedesktop-0.8-noarch-1.xzm" "$(command ls -A "${T}/mnt/porteux/modules" | LC_ALL=C sort | paste -sd' ' -)"
+_phase 'mksquashfs() { echo half > "$2"; exit 9; }' >/dev/null; KEEP=1 _phase 'curl() { return 6; }' >/dev/null
+assert_eq "…also when the package cannot be had any more" "" "$(find "${T}/mnt" -type f)"
+_phase 'curl() { return 6; }' >/dev/null; echo "Something else, left out by the user" >> "${T}/skipped"
+assert_eq "had this time: no longer on the list, the rest of it stays" "goes on, left out: Something else" "$(KEEP=1 _phase)"
+_phase 'curl() { return 6; }' >/dev/null
+assert_eq "not this time either: there once" "${BOTH}" "$(KEEP=1 _phase 'curl() { return 6; }')"
 
 echo "=== No mksquashfs on the live medium ==="
 NO_SQUASH='unset -f mksquashfs; command() { [[ "$*" != "-v mksquashfs" ]] && builtin command "$@"; }'
@@ -69,23 +94,43 @@ assert_eq "the files go to the changes" "goes on" "$(_phase "PERSISTENCE_MODE=ch
 assert_eq "…where the system finds them" "data" "$(cat "${T}"/mnt/porteux/changes/usr/share/file 2>/dev/null || true)"
 assert_eq "without saved changes there is no place for them" "${BOTH}" "$(_phase "PERSISTENCE_MODE=none; ${NO_SQUASH}")"
 
-echo "=== No xz: said before the disk is touched ==="
-# _preflight <xz: yes|no> <iso_extract reached?> <optional_modules reached?>
+echo "=== Said before the disk is touched ==="
+# _preflight <tool that is missing, or -> <the answer: 0 yes, 1 no, 128 Esc> [shell code] — what is asked, then how it ends
 _preflight() {
-    rm -rf "${T}/points"; mkdir "${T}/points"
-    if [[ "$2" == yes ]]; then touch "${T}/points/iso_extract"; fi
-    if [[ "$3" == yes ]]; then touch "${T}/points/optional_modules"; fi
+    rm -rf "${T}/points" "${T}/asked"; mkdir "${T}/points"
     { sed '$d' "${SCRIPT_DIR}/install.sh"; cat <<STUBS
 is_root() { :; }; ensure_dns() { :; }; has_network() { :; }; sync_clock() { :; }; is_efi() { :; }; changes_file_problem() { :; }
-command() { if [[ "\$1" == -v ]]; then [[ "\$2" != xz || "$1" == yes ]]; else builtin command "\$@"; fi; }
-ISO_URL=https://e.pl/porteux.iso; preflight_checks
+command() { if [[ "\$1" == -v ]]; then [[ "\$2" != "$1" ]]; else builtin command "\$@"; fi; }
+dialog_yesno() { echo "\$2" > "${T}/asked"; return $2; }
+ISO_URL=https://e.pl/porteux.iso DESKTOP_VARIANT=kde NON_INTERACTIVE=0; ${3:-}
+preflight_checks
 STUBS
     } | sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR='${SCRIPT_DIR}'|" > "${T}/preflight.sh"
-    CHECKPOINT_DIR="${T}/points" LOG_FILE="${T}/log" bash "${T}/preflight.sh" 2>&1 < /dev/null | grep -oE 'without xz|Preflight checks passed' | paste -sd'|' - || true
+    CHECKPOINT_DIR="${T}/points" LOG_FILE="${T}/log" bash "${T}/preflight.sh" > "${T}/screen" 2>&1 < /dev/null || true
+    if [[ -e "${T}/asked" ]]; then grep -oE 'without (xz|mksquashfs)' "${T}/asked" | head -1 | tr '\n' '|'; fi
+    grep -oE 'Nothing was changed|Preflight checks passed' "${T}/screen" || true
 }
-assert_eq "a word about it, and it goes on" "without xz|Preflight checks passed" "$(_preflight no no no)"
-assert_eq "with xz there is nothing to say" "Preflight checks passed" "$(_preflight yes no no)"
-assert_eq "--resume after that phase: nothing either" "Preflight checks passed" "$(_preflight no yes yes)"
+assert_eq "no xz: asked, yes goes on" "without xz|Preflight checks passed" "$(_preflight xz 0)"
+assert_eq "…no stops, the disk is as it was" "without xz|Nothing was changed" "$(_preflight xz 1)"
+assert_eq "…Esc is not a yes" "without xz|Nothing was changed" "$(_preflight xz 128)"
+assert_eq "nobody to ask: said, and it goes on" "Preflight checks passed 1" "$(_preflight xz 1 NON_INTERACTIVE=1) $(grep -c 'without xz' "${T}/screen" || true)"
+assert_eq "everything is there: nothing to ask" "Preflight checks passed" "$(_preflight - 1)"
+assert_eq "--resume after that phase: nothing either" "Preflight checks passed" "$(_preflight xz 1 'touch "${CHECKPOINT_DIR}/optional_modules"')"
+assert_eq "no mksquashfs and no saved changes: the same question" "without mksquashfs|Nothing was changed" "$(_preflight mksquashfs 1 PERSISTENCE_MODE=none)"
+assert_eq "…with saved changes they have a place" "Preflight checks passed" "$(_preflight mksquashfs 1 PERSISTENCE_MODE=changes)"
+
+echo "=== Said at the end ==="
+# The last window, not only a line above it: the next question clears the screen
+_last_window() {
+    ( set -euo pipefail; export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" TUI_DIR="${SCRIPT_DIR}/tui" LOG_FILE=/dev/null SKIPPED_LOG="${T}/skipped" DRY_RUN=0
+      for m in constants logging utils; do source "${LIB_DIR}/${m}.sh"; done
+      left_out_note )
+}
+printf 'iso-codes, an extra package\n2026-12-31T19:00:00Z\tSwap file: too small\tcmd: x\n' > "${T}/skipped"
+assert_eq "what was left out, in one line each" "iso-codes, an extra package|Swap file: too small" "$(printf '%b' "$(_last_window)" | sed -n 's/^ *- //p' | paste -sd'|' -)"
+rm "${T}/skipped"
+assert_eq "nothing left out: no word" "" "$(_last_window)"
+assert_eq "the last window shows it" "1" "$(sed -n '/Installation complete ===/,/dialog_msgbox "Installation Complete"/p' "${SCRIPT_DIR}/tui/progress.sh" | grep -c 'left_out_note' || true)"
 
 echo ""
 echo "=== Results ==="

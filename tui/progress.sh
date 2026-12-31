@@ -179,6 +179,7 @@ After reboot:\n\
     and need 'activate' before use."
     fi
 
+    complete_msg+=$(left_out_note)
     dialog_msgbox "Installation Complete" "${complete_msg}"
 }
 
