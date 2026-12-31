@@ -163,11 +163,6 @@ bios_size_note() {
     fi
 }
 
-# _partition_table_of <disk> — dos or gpt
-_partition_table_of() {
-    sfdisk --dump "$1" 2>/dev/null | awk '$1 == "label:" { print $2; exit }' || true
-}
-
 # _bootloader_install_bios — The boot files on the FAT partition and a loader at the start
 # of the disk
 #
