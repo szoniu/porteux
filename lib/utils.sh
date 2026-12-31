@@ -215,8 +215,7 @@ has_network() {
     ping -c 1 -W 3 google.com &>/dev/null && return 0
     timeout 8 bash -c 'exec 3<>/dev/tcp/github.com/443' &>/dev/null && return 0
     timeout 8 bash -c 'exec 3<>/dev/tcp/cloudflare.com/443' &>/dev/null && return 0
-    # With a proxy as the only way out neither gets through, and what downloads does
-    [[ -n "${https_proxy:-${HTTPS_PROXY:-}}" ]] || return 1
+    # Through a proxy only what downloads gets out, and that has settings of its own for it
     local url
     if command -v curl &>/dev/null; then
         for url in https://github.com https://cloudflare.com; do

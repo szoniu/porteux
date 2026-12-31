@@ -943,7 +943,13 @@ run_wizard() {
         die "No wizard screens registered"
     fi
 
+    # With the connection lost a message counts as read and a menu as "back", and the
+    # wizard went round between two screens for ever
+    local had_terminal=0
+    if { true >/dev/tty; } 2>/dev/null; then had_terminal=1; fi
+
     while (( _WIZARD_INDEX < total )); do
+        if [[ ${had_terminal} -eq 1 ]] && ! { true >/dev/tty; } 2>/dev/null; then die "The terminal is gone. Start the installer again"; fi
         local screen_func="${_WIZARD_SCREENS[${_WIZARD_INDEX}]}"
 
         elog "Running wizard screen ${_WIZARD_INDEX}/${total}: ${screen_func}"

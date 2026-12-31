@@ -58,6 +58,27 @@ assert_eq "a checklist does not agree to the defaults" "1" "$(_no_tty dialog_che
 assert_eq "a text field does not agree to its default" "1" "$(_no_tty dialog_inputbox T text default)"
 assert_eq "a password is not taken for an empty one" "1" "$(_no_tty dialog_passwordbox T text)"
 
+# The wizard on a terminal of its own that goes away: exec 0<&- is not enough, /dev/tty stays
+# shellcheck disable=SC2016
+assert_eq "…the wizard ends as well, instead of going round between two screens" "yes" "$(
+    timeout 20 python3 - "${LIB_DIR}" <<'PY' && echo yes || echo no
+import os, pty, sys, time
+code = r"""
+for m in constants logging utils dialog; do source "$1/$m.sh"; done
+trap "" HUP; n=0
+a() { n=$((n+1)); if [ $n -gt 200 ]; then exit 9; fi; sleep 0.02; return 0; }
+b() { return 1; }
+register_wizard_screens a b; run_wizard; exit 0
+"""
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ.update(_PORTEUX_INSTALLER="1", LIB_DIR=sys.argv[1], LOG_FILE="/dev/null", NON_INTERACTIVE="0")
+    os.execvp("bash", ["bash", "-c", code, "_", sys.argv[1]])
+time.sleep(0.6); os.close(fd)
+sys.exit(0 if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 1 else 1)
+PY
+)"
+
 echo "=== A network that drops ping ==="
 _net() { ( ping() { return "$PING"; }; PING="$1" PORT="$2"; curl() { echo CURL >> "${T}/asked"; return "${ANSWERS:-60}"; }; wget() { curl; }; fetch() { curl; }
     timeout() { echo "$*" >> "${T}/asked"; return "${PORT}"; }; : > "${T}/asked"; if has_network; then echo 0; else echo 1; fi ); }
@@ -66,8 +87,8 @@ assert_eq "ping dropped, the server answers" 0 "$(_net 1 0)"
 assert_eq "…asked with a time limit, and not over HTTPS: the clock is set later, and with a wrong one no certificate is good" "yes" \
     "$([[ "$(cat "${T}/asked")" == [0-9]*" bash "*/dev/tcp/github.com/443* && "$(cat "${T}/asked")" != *CURL* ]] && echo yes || echo no)"
 assert_eq "nothing works" 1 "$(_net 1 1)"
-# With the proxy as the only way out neither of them gets through, and what downloads does
-assert_eq "only through a proxy: what it says counts" "0 1" "$(export https_proxy=http://proxy:3128; ANSWERS=0 _net 1 1) $(export HTTPS_PROXY=http://proxy:3128; _net 1 1)"
+# Through a proxy only what downloads gets out, and it knows more places where one can be set
+assert_eq "the port does not answer, what downloads gets through" 0 "$(ANSWERS=0 _net 1 1)"
 
 echo "=== An EFI partition that cannot be written ==="
 # _esp_sync <what sync says about the ESP, nothing = fine> [phase] — said, noted for the end, checkpoints
