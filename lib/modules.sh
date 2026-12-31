@@ -162,13 +162,21 @@ modules_ensure_locale_support() {
 #                     Only the GNOME-family desktops use it (KDE ships kwallet).
 # iso-codes + sound-theme-freedesktop go on EVERY install (small, used across DEs);
 # gnome-keyring only on the GNOME-family variants.
+#
+# Extras: the system works without them, so one that cannot be had is left out and said at
+# the end. It used to end the installation, with the disk erased and no account made
+# (porteux#6).
 modules_ensure_desktop_deps() {
-    _seed_stock_slackware_pkg "iso-codes" "l"
-    _seed_stock_slackware_pkg "sound-theme-freedesktop" "l"
-
+    local pkg
+    local -a pkgs=(iso-codes sound-theme-freedesktop)
     case "${DESKTOP_VARIANT:-}" in
-        gnome|cinnamon|mate) _seed_stock_slackware_pkg "gnome-keyring" "l" ;;
+        gnome|cinnamon|mate) pkgs+=(gnome-keyring) ;;
     esac
+
+    for pkg in "${pkgs[@]}"; do
+        _seed_stock_slackware_pkg "${pkg}" "l" || \
+            skipped_step_record "${pkg}, an extra package of the desktop. In PorteuX: get ${pkg}-*.txz from ${SLACKWARE_PKG_MIRROR}/l/ and run installpkg on it"
+    done
 }
 
 # _seed_stock_slackware_pkg — Pull one stock Slackware package and wire it into the
@@ -178,6 +186,7 @@ modules_ensure_desktop_deps() {
 # Fallback when the live host lacks mksquashfs: seed files into the AUFS changes
 # overlay (only effective with PERSISTENCE_MODE=changes — warns otherwise).
 # Returns 0 on success / already-present, 1 if it couldn't be wired in.
+# Called with ||, so set -e does not work in here: what can fail has to be asked about.
 _seed_stock_slackware_pkg() {
     local pkg="$1" series="$2"
     local target="${MOUNTPOINT:?MOUNTPOINT not set}"
@@ -214,7 +223,10 @@ _seed_stock_slackware_pkg() {
     fi
 
     local workdir txz_path extract_dir
-    workdir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-pkg.XXXXXX")
+    if ! workdir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-pkg.XXXXXX"); then
+        ewarn "  No temporary directory (is ${TMPDIR:-/tmp} full?) — skipping ${pkg}"
+        return 1
+    fi
     txz_path="${workdir}/${pkg_file}"
     extract_dir="${workdir}/root"
     mkdir -p "${extract_dir}"
@@ -252,6 +264,7 @@ _seed_stock_slackware_pkg() {
             rm -rf "${workdir}"
             return 0
         fi
+        rm -f "${xzm}"     # half of one would be loaded at every start
         ewarn "  mksquashfs failed — falling back to seeding the changes overlay"
     else
         einfo "  mksquashfs not available — seeding ${pkg} into the changes overlay"

@@ -325,6 +325,10 @@ preflight_checks() {
     # Ensure required tools are available
     if [[ "${DRY_RUN}" != "1" ]]; then
         check_dependencies
+        # Not a reason to stop: only the extra packages of the desktop come packed with it
+        if ! command -v xz &>/dev/null && ! checkpoint_reached "optional_modules"; then
+            ewarn "A live medium without xz: iso-codes and sound-theme-freedesktop (GNOME, Cinnamon, MATE: gnome-keyring too) will be left out. To have them, stop now, install xz and start again."
+        fi
     fi
 
     if [[ "${DRY_RUN}" != "1" ]]; then sync_clock; fi
