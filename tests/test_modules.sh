@@ -31,8 +31,9 @@ _phase() {
           while [[ $# -gt 0 ]]; do if [[ "$1" == -o ]]; then out="$2"; fi; shift; done
           if [[ -n "${out}" ]]; then echo "get ${out##*/}" >> "${T}/calls"; : > "${out}"; else echo "${list}"; fi
       }
-      tar() { mkdir -p "${*: -1}/usr/share"; echo data > "${*: -1}/usr/share/file"; }
-      mksquashfs() { echo module > "$2"; }; xz() { :; }
+      # -tf: can it read a package at all?
+      tar() { if [[ "$1" == -tf ]]; then return 0; fi; mkdir -p "${*: -1}/usr/share"; echo data > "${*: -1}/usr/share/file"; }
+      mksquashfs() { echo module > "$2"; }
       eval "${1:-}"
       modules_download_optional
     ) >/dev/null 2>"${T}/screen"
@@ -50,7 +51,7 @@ assert_eq "both packages, nothing left out" "goes on" "$(_phase)"
 assert_eq "…as modules that load by themselves" "iso-codes-4.20.1-noarch-2.xzm sound-theme-freedesktop-0.8-noarch-1.xzm" "$(_modules)"
 
 echo "=== A package that cannot be had ==="
-assert_eq "it cannot be unpacked (no xz on the live medium)" "${BOTH}" "$(_phase 'tar() { return 2; }')"
+assert_eq "it cannot be unpacked" "${BOTH}" "$(_phase 'tar() { [[ "$1" == -tf ]]; }')"
 assert_eq "…the second one is tried all the same" "get iso-codes-4.20.1-noarch-2.txz get sound-theme-freedesktop-0.8-noarch-1.txz" "$(paste -sd' ' "${T}/calls")"
 assert_eq "…and nothing stays in the temporary directory" "" "$(find "${T}/tmp" -mindepth 1)"
 assert_eq "it cannot be downloaded" "${BOTH}" "$(_phase 'eval "real_$(declare -f curl)"; curl() { [[ "$*" != *" -o "* ]] || return 22; real_curl "$@"; }')"
@@ -60,14 +61,14 @@ assert_eq "only one of them is missing on the server" "goes on, left out: sound-
     "$(_phase 'curl() { local a="$*"; if [[ "${a}" == *" -o "* ]]; then : > "$(sed "s/.* -o \([^ ]*\).*/\1/" <<< "${a}")"; else echo "\"iso-codes-4.20.1-noarch-2.txz\""; fi; }')"
 
 # Then the paths would start at /, and the package would be unpacked into /root of the live system
-assert_eq "no temporary directory: nothing is unpacked anywhere" "${BOTH}" "$(_phase 'mktemp() { return 1; }; mkdir() { if [[ "${*: -1}" == /root* ]]; then echo "mkdir ${*: -1}" >> "${T}/calls"; else command mkdir "$@"; fi; }; tar() { echo "tar $*" >> "${T}/calls"; }')"
+assert_eq "no temporary directory: nothing is unpacked anywhere" "${BOTH}" "$(_phase 'mktemp() { return 1; }; mkdir() { if [[ "${*: -1}" == /root* ]]; then echo "mkdir ${*: -1}" >> "${T}/calls"; else command mkdir "$@"; fi; }; tar() { [[ "$1" == -tf ]] || echo "tar $*" >> "${T}/calls"; }')"
 assert_eq "…and no directory is made in /root" "" "$(cat "${T}/calls")"
 assert_eq "a module cut off half way (the disk is full) does not stay" "goes on" "$(_phase 'PERSISTENCE_MODE=changes; mksquashfs() { echo half > "$2"; return 1; }')"
 assert_eq "…it would be loaded at every start" "" "$(_modules)"
 
 assert_eq "GNOME needs one more" "goes on, left out: iso-codes sound-theme-freedesktop gnome-keyring" "$(_phase 'DESKTOP_VARIANT=gnome; curl() { return 6; }')"
 assert_eq "no xz: said, and nothing is downloaded in vain" "${BOTH}|2|0" \
-    "$(_phase 'unset -f xz; command() { [[ "$*" != "-v xz" ]] && builtin command "$@"; }')|$(grep -c 'without xz' "${T}/screen" || true)|$(wc -l < "${T}/calls")"
+    "$(_phase 'tar() { return 2; }')|$(grep -c 'without xz' "${T}/screen" || true)|$(wc -l < "${T}/calls")"
 assert_eq "a name from the server that leads out of the directory is not taken" "${BOTH}|0" \
     "$(_phase 'curl() { if [[ "$*" == *" -o "* ]]; then echo "get" >> "${T}/calls"; else echo "\"iso-codes-4/../../../x.txz\""; fi; }')|$(wc -l < "${T}/calls")"
 
@@ -95,12 +96,13 @@ assert_eq "…where the system finds them" "data" "$(cat "${T}"/mnt/porteux/chan
 assert_eq "without saved changes there is no place for them" "${BOTH}" "$(_phase "PERSISTENCE_MODE=none; ${NO_SQUASH}")"
 
 echo "=== Said before the disk is touched ==="
-# _preflight <tool that is missing, or -> <the answer: 0 yes, 1 no, 128 Esc> [shell code] — what is asked, then how it ends
+# _preflight <tool that is missing, or -; xz: tar cannot read what is packed with it> <the answer: 0 yes, 1 no, 128 Esc> [shell code] — what is asked, then how it ends
 _preflight() {
     rm -rf "${T}/points" "${T}/asked"; mkdir "${T}/points"
     { sed '$d' "${SCRIPT_DIR}/install.sh"; cat <<STUBS
 is_root() { :; }; ensure_dns() { :; }; has_network() { :; }; sync_clock() { :; }; is_efi() { :; }; changes_file_problem() { :; }
 command() { if [[ "\$1" == -v ]]; then [[ "\$2" != "$1" ]]; else builtin command "\$@"; fi; }
+tar() { [[ "$1" != xz ]]; }
 dialog_yesno() { echo "\$2" > "${T}/asked"; return $2; }
 ISO_URL=https://e.pl/porteux.iso DESKTOP_VARIANT=kde NON_INTERACTIVE=0; ${3:-}
 preflight_checks
@@ -119,6 +121,11 @@ assert_eq "--resume after that phase: nothing either" "Preflight checks passed" 
 assert_eq "no mksquashfs and no saved changes: the same question" "without mksquashfs|Nothing was changed" "$(_preflight mksquashfs 1 PERSISTENCE_MODE=none)"
 assert_eq "…with saved changes they have a place" "Preflight checks passed" "$(_preflight mksquashfs 1 PERSISTENCE_MODE=changes)"
 
+# The real tar of this machine, and the packages the check has built in
+assert_eq "a tar that needs no xz next to it will do (bsdtar, busybox)" "" "$(
+    export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" LOG_FILE=/dev/null; for m in constants logging utils modules; do source "${LIB_DIR}/${m}.sh"; done
+    command() { [[ "$*" != "-v xz" ]] && builtin command "$@"; }; desktop_extras_problem )"
+
 echo "=== Said at the end ==="
 # The last window, not only a line above it: the next question clears the screen
 _last_window() {
@@ -130,7 +137,11 @@ printf 'iso-codes, an extra package\n2026-12-31T19:00:00Z\tSwap file: too small\
 assert_eq "what was left out, in one line each" "iso-codes, an extra package|Swap file: too small" "$(printf '%b' "$(_last_window)" | sed -n 's/^ *- //p' | paste -sd'|' -)"
 rm "${T}/skipped"
 assert_eq "nothing left out: no word" "" "$(_last_window)"
-assert_eq "the last window shows it" "1" "$(sed -n '/Installation complete ===/,/dialog_msgbox "Installation Complete"/p' "${SCRIPT_DIR}/tui/progress.sh" | grep -c 'left_out_note' || true)"
+# whiptail cuts off what does not fit, without a word: this has to be at the top
+assert_eq "the last window has it right after the first line" "2" "$(
+    export _PORTEUX_INSTALLER=1 LIB_DIR="${SCRIPT_DIR}/lib" LOG_FILE=/dev/null SKIPPED_LOG="${T}/skipped"; echo "iso-codes, x" > "${T}/skipped"
+    for m in constants logging utils; do source "${LIB_DIR}/${m}.sh"; done; dialog_msgbox() { printf '%b\n' "$2"; }
+    eval "$(sed -n '/local complete_msg=/,/dialog_msgbox "Installation Complete"/p' "${SCRIPT_DIR}/tui/progress.sh" | sed 's/^ *local //')" | grep -v '^$' | grep -n 'LEFT OUT' | cut -d: -f1 )"
 
 echo ""
 echo "=== Results ==="

@@ -160,7 +160,8 @@ screen_progress() {
 
     einfo "=== Installation complete ==="
 
-    local complete_msg="PorteuX has been installed successfully!\n\n\
+    # At the top: whiptail cuts off what does not fit into the window, without a word
+    local complete_msg="PorteuX has been installed successfully!$(left_out_note)\n\n\
 Desktop: ${DESKTOP_VARIANT:-kde}\n\
 Persistence: ${PERSISTENCE_MODE:-changes}\n\
 Boot mode: ${BOOT_MODE:-normal}\n\n\
@@ -179,7 +180,6 @@ After reboot:\n\
     and need 'activate' before use."
     fi
 
-    complete_msg+=$(left_out_note)
     dialog_msgbox "Installation Complete" "${complete_msg}"
 }
 

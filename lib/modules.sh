@@ -184,10 +184,24 @@ _desktop_extras() {
     esac
 }
 
+# _tar_reads_txz — Can the tar of this medium read what is packed with xz? Asked of tar and not
+# by looking for a program: GNU tar needs xz next to it, bsdtar and the one of busybox do not.
+# The archive has one empty file in it.
+_tar_reads_txz() {
+    local file rc=0
+    # When it cannot be tried, the packages themselves will show it
+    file=$(mktemp "${TMPDIR:-/tmp}/porteux-txz.XXXXXX") || return 0
+    if base64 -d > "${file}" 2>/dev/null <<< "/Td6WFoAAAFpIt42BMA8gAwhARwAAAAAAAAAAFe7kXrgBf8ANF0AMIAzUBhoiYMB3OJuNArj0wsWKZpX7PArrmg3HXvdGYCnKsNFSpurykxVkWbjlCZJbQINAADdoZ7SAAFUgAwAAAAWkXqvPjANiwIAAAAAAVla"; then
+        tar -tf "${file}" &>/dev/null || rc=1
+    fi
+    rm -f "${file}"
+    return "${rc}"
+}
+
 # desktop_extras_problem — Why this live medium cannot add them. Nothing: it can.
 desktop_extras_problem() {
     local why="" names
-    if ! command -v xz &>/dev/null; then
+    if ! _tar_reads_txz; then
         why="without xz, and they are packed with it"
     elif [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]] && ! command -v mksquashfs &>/dev/null; then
         why="without mksquashfs, and with no saved changes there is no other place for them"
@@ -229,7 +243,7 @@ _seed_stock_slackware_pkg() {
     rm -f "${modules_dir}/${pkg}"-*.xzm.new
 
     einfo "Adding ${pkg} (stock Slackware package missing from PorteuX desktop modules)"
-    if ! command -v xz &>/dev/null; then
+    if ! _tar_reads_txz; then
         ewarn "  A live medium without xz cannot unpack it — skipping ${pkg}"
         return 1
     fi
