@@ -72,6 +72,35 @@ assert_eq "none at all: stopped before anything is loaded" "Configuration file n
 assert_eq "one's own is taken" "LOADED ${T}/mine.conf" "$(_install_with "${T}/mine.conf")"
 assert_eq "any file given by --config is taken" "LOADED ${foreign}" "$(_install_with "${T}/mine.conf" --config "${foreign}")"
 
+echo "=== --install with a file that has no passwords ==="
+# A preset has none unless asked for. The disk would be erased and nobody could log in.
+printf '%s\n' "KEYMAP='pl'" "USERNAME='jan'" > "${T}/preset.conf"
+# _account <file> <what the screen for the account does> [options] — how far it gets, and the file after it
+_account() {
+    { _installer 'take_lock() { :; }; init_dialog() { :; }; run_post_install() { :; }; dialog_msgbox() { :; }; is_root() { :; }; has_terminal() { [[ -z "${ALONE:-}" ]]; }
+        screen_user_config() { echo ASKED; '"$2"'; }
+        screen_progress() { echo "STARTS ${USERNAME:-nobody} ${ROOT_PASSWORD_HASH:-none} ${USER_PASSWORD_HASH:-none}"; }; main "$@"' --install --config "$1" "${@:3}" || true; } |
+        grep -oE 'ASKED|STARTS .*|no account in it|Nothing was changed' | paste -sd' ' -
+}
+ANSWERS="USERNAME=ewa ROOT_PASSWORD_HASH='\$6\$r' USER_PASSWORD_HASH='\$6\$u'"
+_ask() { NON_INTERACTIVE=0 _account "$@"; }
+assert_eq "asked before the disk is touched, and it goes on with the answers" 'ASKED STARTS ewa $6$r $6$u' "$(_ask "${T}/preset.conf" "${ANSWERS}")"
+assert_eq "…which are not written into the preset" "0" "$(grep -c PASSWORD "${T}/preset.conf" || true)"
+assert_eq "…given up: nothing happens" "ASKED Nothing was changed" "$(_ask "${T}/preset.conf" "return 1")"
+assert_eq "…Enter in the empty fields is no answer: asked again" 'ASKED ASKED STARTS ewa $6$r $6$u' \
+    "$(_ask "${T}/preset.conf" 'if [[ -e "'"${T}"'/again" ]]; then '"${ANSWERS}"'; else touch "'"${T}"'/again"; USERNAME=ewa; fi')"
+assert_eq "…but not for ever: a password that cannot be made is no reason to ask again and again" "ASKED ASKED ASKED Nothing was changed" "$(_ask "${T}/preset.conf" :)"
+assert_eq "no terminal, so every question would answer itself: stops" "no account in it Nothing was changed" "$(ALONE=1 _ask "${T}/preset.conf" :)"
+# What lies in /tmp is not about this disk, and is deleted a moment later
+mkdir -p "${CHECKPOINT_DIR}"; touch "${CHECKPOINT_DIR}/users"
+assert_eq "a checkpoint left by another run does not answer for it" "no account in it Nothing was changed" "$(_account "${T}/preset.conf" : --non-interactive)"
+rm -f "${CHECKPOINT_DIR}/users"
+assert_eq "nobody to ask: stops" "no account in it Nothing was changed" "$(_account "${T}/preset.conf" : --non-interactive)"
+printf '%s\n' "ROOT_PASSWORD_HASH='\$6\$a'" "USER_PASSWORD_HASH='\$6\$b'" >> "${T}/preset.conf"
+printf '%s\n' "KEYMAP='pl'" "PERSISTENCE_MODE='none'" > "${T}/kiosk.conf"
+assert_eq "without saved changes there is no account of anybody: no question" "STARTS nobody none none" "$(_account "${T}/kiosk.conf" : --non-interactive)"
+assert_eq "all there: no question" 'STARTS jan $6$a $6$b' "$(_ask "${T}/preset.conf" :)"
+
 echo "=== The ISO is known before the disk is touched ==="
 # Only the wizard asked for its address. --install with a config that names none
 # partitioned the disk and stopped at the download.

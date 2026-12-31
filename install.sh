@@ -366,6 +366,30 @@ _adopt_found_installation() {
     config_save "${CONFIG_FILE}"
 }
 
+# require_account — --install goes past the screen that asks for the account
+#
+# A preset has no passwords unless they were asked for, and one written by hand has none as a
+# rule. The disk would be erased, and then nobody could log in. What is answered here stays
+# in memory and in the copy on the new system: the file is somebody's preset.
+require_account() {
+    # Without saved changes PorteuX has no account but its own
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then return 0; fi
+    if [[ "${DRY_RUN}" == "1" ]] || ! _account_vars_missing; then return 0; fi
+    # Without a terminal every question would answer itself
+    if [[ "${NON_INTERACTIVE:-0}" == "1" ]] || ! has_terminal; then
+        die "${CONFIG_FILE} has no account in it (${ACCOUNT_VARS[*]}), so nobody could log in to the new system. Nothing was changed. On a terminal, without --non-interactive, the installer asks for it."
+    fi
+    dialog_msgbox "No Account in This File" \
+        "${CONFIG_FILE}\nhas no passwords, or no user. Presets are saved without passwords.\n\nThe next questions are about that. Nothing is changed on the disk before they are answered." || true
+    local tries
+    for tries in 1 2 3; do
+        screen_user_config || die "Without an account nobody could log in. Nothing was changed."
+        # Enter in an empty field leaves it empty
+        if ! _account_vars_missing; then return 0; fi
+    done
+    die "There is still no password for root or the user. The reason may be in ${LOG_FILE}. Nothing was changed."
+}
+
 # --- Entry point ---
 main() {
     # A dry run may go on next to a real installation: it has files of its own. Only
@@ -416,6 +440,7 @@ main() {
             config_load "${CONFIG_FILE}"
             deserialize_detected_oses
             init_dialog
+            require_account
             screen_progress
             run_post_install
             ;;

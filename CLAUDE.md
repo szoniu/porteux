@@ -209,6 +209,8 @@ PorteuX uses traditional sysvinit with `/etc/rc.d/` scripts:
 
 Since PorteuX's `/etc/passwd` lives inside a read-only squashfs module, the installer creates a first-boot script (`/etc/rc.d/rc.porteux-setup`) that runs via `rc.local` and sets up user accounts in the writable AUFS layer.
 
+The password hashes are not in it but in `/etc/.porteux-installer-accounts` (0600, `name:hash` lines). The script takes a name out once its password is set and deletes the file at the end; what failed is tried again at the next start, what is done is not (porteux#4). Without saved changes nothing of this is written: PorteuX would never read it. A new secret for the first start goes the same way, never into the script.
+
 #### Slackware conventions
 
 - Hostname: `/etc/HOSTNAME` (Slackware) + `/etc/hostname` (standard)
@@ -308,6 +310,7 @@ bash tests/test_preset_wizard.sh # Preset skip, way back, btrfs root, wait after
 bash tests/test_resume.sh        # --resume: scan, finished and foreign systems, names after the disks have moved
 bash tests/test_untouched.sh     # Looking at partitions of others writes nothing
 bash tests/test_modules.sh       # An extra package that cannot be had is left out and said, it does not end the installation
+bash tests/test_secrets.sh       # Presets: no password hashes unless asked for, readable for the owner only
 bash tests/test_first_boot.sh    # The account made at the first start, also when the power goes out during it
 bash tests/test_swap_file.sh     # Swap chosen in the wizard is on after the start: the file, and the partition next to another system
 bash tests/e2e/accounts.sh       # The same account with the real useradd and chpasswd (Docker)
@@ -551,6 +554,7 @@ tail -f /tmp/porteux-installer.log
   list of plain words, a new free-text one on the list of exceptions. `validate_config` asks the same function
 - `--install` without `--config` takes `/tmp/porteux-installer.conf` only when it belongs to root or to whoever ran `sudo` or `doas`, and nobody
   else may write to it (`require_own_config`, decided 30.12.2026). One that is not there stops it, too. After `su` nobody knows who asked: `--config`
+- **A preset has no password hashes unless asked for** (`preset_export <file> with-passwords`, decided 31.12.2026), and importing one without them drops those of the session: they belong to another user. `--install` with such a file asks for the account before the disk is touched (`require_account`)
 - Files in lib/ are NEVER executed directly — always sourced
 - **No chroot**: Unlike Void/Gentoo/Chimera installers, PorteuX never enters the installed system
 - **ISO extraction, not package installation**: The system is pre-built; we just copy it

@@ -398,11 +398,14 @@ system_create_users() {
         return 0
     fi
 
-    # Determine config root (for persistence)
-    local config_root="${target}"
-    if [[ "${PERSISTENCE_MODE:-changes}" == "changes" ]]; then
-        config_root="${target}/${PORTEUX_CHANGES_DIR}"
+    # The account lives in the saved changes. Without them PorteuX never looks at what would be
+    # written here, so the hashes would only lie on the disk, open to whoever mounts it.
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then
+        ewarn "Without saved changes there is no account of yours: PorteuX starts with root/toor and guest/guest"
+        skipped_step_record "Your account and passwords: without saved changes PorteuX starts with root/toor and guest/guest every time"
+        return 0
     fi
+    local config_root="${target}/${PORTEUX_CHANGES_DIR}"
 
     # Create a script that will run on first boot to set up users
     # This is needed because PorteuX is a live system — /etc/passwd is in a squashfs module
@@ -414,6 +417,15 @@ system_create_users() {
     local user_name="${USERNAME:-user}"
     local user_hash="${USER_PASSWORD_HASH:-}"
     local user_groups="${USER_GROUPS:-wheel,audio,video,input,cdrom,plugdev,lp,netdev}"
+
+    # The hashes in a file of their own, which the first start deletes once the passwords are
+    # set. In the script they stayed in the system for good (porteux#4).
+    local accounts="${config_root}/etc/.porteux-installer-accounts"
+    rm -f "${accounts}"
+    ( umask 077
+      if [[ -n "${root_hash}" ]]; then echo "root:${root_hash}" >> "${accounts}"; fi
+      # "root" typed in as the login: the password of root is the one given for root
+      if [[ -n "${user_name}" && "${user_name}" != "root" && -n "${user_hash}" ]]; then echo "${user_name}:${user_hash}" >> "${accounts}"; fi )
 
     cat > "${firstboot_dir}/rc.porteux-setup" <<'SETUPEOF'
 #!/bin/sh
@@ -427,15 +439,44 @@ LOG=/var/log/porteux-installer-firstboot.log
 # Marker uses installer-specific name (NOT the bare .porteux-setup-done which
 # PorteuX itself ships in its ISO/squashfs).
 MARKER=/etc/.porteux-installer-firstboot-done
+# "name:hash", for root and the user. Deleted at the end.
+ACCOUNTS=/etc/.porteux-installer-accounts
 
-# Send everything to the log — make silent failures visible.
+# Send everything to the log — make silent failures visible. For root only: chpasswd can
+# quote a line it refuses.
+( umask 077; : >> "$LOG" )
 exec >>"$LOG" 2>&1
 echo "[$(date '+%F %T')] === porteux first-boot setup ==="
 
 if [ -f "$MARKER" ]; then
     echo "marker exists, skipping"
+    rm -f "$ACCOUNTS" "$ACCOUNTS.new"     # the power went out in between
     exit 0
 fi
+
+# set_password NAME: never on a command line, where ps shows it, nor in this log
+incomplete=""
+set_password() {
+    # By name and not by a pattern: a login can have a dot in it
+    mine="" others=""
+    while IFS= read -r line; do
+        case "$line" in
+            "$1:"*) mine="$line" ;;
+            *) others="$others$line
+" ;;
+        esac
+    done 2>/dev/null < "$ACCOUNTS"
+    if [ -z "$mine" ]; then echo "  no password to set for $1, it has been done"; return 0; fi
+    printf '%s\n' "$mine" | /usr/sbin/chpasswd -e
+    rc=$?
+    echo "  chpasswd rc=$rc"
+    if [ "$rc" -ne 0 ]; then incomplete=yes; return 0; fi
+    # Done with this one: tried again for the other, it would set back a password changed since.
+    # First the new /etc/shadow has to be on the disk.
+    sync
+    # Then this list, before it takes the place of the only other copy.
+    ( umask 077; printf '%s' "$others" > "$ACCOUNTS.new" ) && sync && mv -f "$ACCOUNTS.new" "$ACCOUNTS"
+}
 
 # Ensure dirs useradd touches actually exist (PorteuX module trims some).
 mkdir -p /var/spool/mail /var/mail 2>/dev/null || true
@@ -457,8 +498,7 @@ SETUPEOF
     if [[ -n "${root_hash}" ]]; then
         cat >> "${firstboot_dir}/rc.porteux-setup" <<SETUPEOF
 echo "setting root password..."
-echo 'root:${root_hash}' | /usr/sbin/chpasswd -e
-echo "  chpasswd rc=\$?"
+set_password root
 
 SETUPEOF
     fi
@@ -512,22 +552,25 @@ else
 fi
 if [ "\$ours" = yes ]; then
     echo "setting password for ${user_name}..."
-    echo '${user_name}:${user_hash}' | /usr/sbin/chpasswd -e
-    echo "  chpasswd rc=\$?"
-    /usr/bin/id -u ${user_name} >/dev/null 2>&1 || incomplete=yes
+    if /usr/bin/id -u ${user_name} >/dev/null 2>&1; then set_password ${user_name}; else incomplete=yes; fi
 fi
 
 SETUPEOF
     fi
 
     cat >> "${firstboot_dir}/rc.porteux-setup" <<'SETUPEOF'
-# The logs above show what actually happened. Without the account it is tried again at
-# the next start. By hand: rm -f /etc/.porteux-installer-firstboot-done && sh /etc/rc.d/rc.porteux-setup
-if [ "$incomplete" = yes ]; then echo "there is no account, trying again at the next start"; else touch "$MARKER"; fi
+# The logs above show what actually happened. Without the account or a password it is tried
+# again at the next start. By hand, before that: sh /etc/rc.d/rc.porteux-setup
+if [ "$incomplete" = yes ]; then
+    echo "not everything could be done, trying again at the next start"
+else
+    touch "$MARKER"
+    rm -f "$ACCOUNTS" "$ACCOUNTS.new"
+fi
 echo "[$(date '+%F %T')] porteux first-boot setup complete"
 SETUPEOF
 
-    chmod +x "${firstboot_dir}/rc.porteux-setup"
+    chmod 700 "${firstboot_dir}/rc.porteux-setup"
 
     # Also inject into rc.local for auto-execution
     local rc_local="${config_root}/etc/rc.d/rc.local"
