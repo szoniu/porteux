@@ -314,6 +314,7 @@ bash tests/e2e/look.sh           # ONLY in a test machine, as root: checksums of
 bash tests/test_fat32.sh         # FAT32: changes in a file, mount options, --resume, partition type
 bash tests/test_progress.sh      # When the disk may be partitioned, and when never
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
+bash tests/test_second_run.sh    # A second installer next to a running one: refused, --help and --dry-run change nothing
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
 bash tests/test_bios.sh          # BIOS mode: MS-DOS table, the loader at the start of the disk, only the whole disk
 bash tests/test_live_system.sh   # The disk the live system runs from is not written over
@@ -630,6 +631,7 @@ tail -f /tmp/porteux-installer.log
 - **No system found on a partition means there is none.** Every subvolume of a btrfs is searched (`_os_releases`). What cannot be read is in `UNREADABLE_PARTITIONS` and takes `ERASE`, like LUKS.
 - The ISO is removed only after the `iso_extract` checkpoint is on the disk (`iso_cleanup`).
 - Mounting is idempotent and stops when `MOUNTPOINT` holds the root of another disk. The exit trap unmounts only what this process has mounted (`_TARGET_MOUNTED`).
+- **One installer at a time** (`take_lock` in `install.sh`, gentoo#28): `/run/porteux-installer.pid` holds the process number and is taken before the log or anything else is touched. A number left by `kill -9` stops nobody: only a living `install.sh` counts. The file is emptied, not removed: `flock` on it decides between two started in the same moment. `--help` and `--dry-run` need no lock; a dry run has a log of its own, `…-dry-run.log`.
 - **`_gum_ask` is the only place that starts gum to ask something** (void#54): it switches off the translation of Enter into a line feed (`stty -icrnl`) and restores the terminal on every way out. A key is read in the main shell only by `_gum_read_key`, in a subshell: `read -s` interrupted by Ctrl-C puts back the terminal without echo, after the exit trap.
 
 ## How to add a new TUI screen
