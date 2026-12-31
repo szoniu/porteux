@@ -359,7 +359,7 @@ Konfigurację można zapisać i ponownie użyć:
 ./install.sh
 ```
 
-Presety są przenośne między maszynami — wartości sprzętowe (GPU, dyski) są re-wykrywane przy imporcie. **Hashy haseł w presecie nie ma**, chyba że wybierzesz to przy zapisie; bez nich kreator pyta o hasła po wczytaniu.
+Presety są przenośne między maszynami — wartości sprzętowe (GPU, dyski) są re-wykrywane przy imporcie. **Hashy haseł w presecie nie ma**, chyba że wybierzesz to przy zapisie (presety zapisane przed 31.12.2026 je mają, więc usuń z nich linie `ROOT_PASSWORD_HASH` i `USER_PASSWORD_HASH`, zanim komuś je dasz); bez nich kreator pyta o hasła po wczytaniu, a `--install` z takim plikiem przed podziałem dysku.
 
 ### Hashe haseł w systemach zainstalowanych do 31.12.2026
 

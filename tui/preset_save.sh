@@ -2,6 +2,20 @@
 # preset_save.sh — Export configuration as a reusable preset
 source "${LIB_DIR}/protection.sh"
 
+# _is_installation_file <path> — Does the wizard write its own settings there at the end?
+# Under --resume that is not CONFIG_FILE but the name it goes back to. By the directory and
+# the name: the file is not there yet, and readlink -f of busybox says nothing then.
+_is_installation_file() {
+    local own dir="" name="${1##*/}"
+    dir=$(cd -P "$(dirname "$1")" 2>/dev/null && pwd) || dir=""
+    for own in "${CONFIG_FILE}" "${_PLAIN_CONFIG_FILE:-}"; do
+        if [[ -z "${own}" ]]; then continue; fi
+        if [[ "$1" == "${own}" || "$1" -ef "${own}" ]]; then return 0; fi
+        if [[ -n "${dir}" && "${name}" == "${own##*/}" && "${dir}" == "$(cd -P "$(dirname "${own}")" 2>/dev/null && pwd)" ]]; then return 0; fi
+    done
+    return 1
+}
+
 screen_preset_save() {
     # "No" skips the export, ESC goes back. Treating both as "next" left no way
     # out of a summary that reported configuration errors.
@@ -16,8 +30,9 @@ screen_preset_save() {
 
     local file="/root/porteux-preset-$(date +%Y%m%d).conf"
     local -a passwords=()
-    local without="\n\nPasswords are not in it: the wizard asks for them after loading." asked=0
-    while true; do
+    local without="\n\nPasswords are not in it: the wizard asks for them after loading." asked=0 tries
+    # Not for ever: with the terminal gone every question answers itself
+    for tries in 1 2 3 4 5; do
         file=$(dialog_inputbox "Preset File" \
             "Enter the path to save the preset:" \
             "${file}") || return "${TUI_BACK}"
@@ -28,7 +43,7 @@ screen_preset_save() {
         fi
 
         # At the end the wizard writes its own settings there, passwords included
-        if [[ "$(readlink -f "${file}" 2>/dev/null)" == "$(readlink -f "${CONFIG_FILE}" 2>/dev/null || echo none)" ]]; then
+        if _is_installation_file "${file}"; then
             dialog_msgbox "Another Path, Please" \
                 "${file} is the file of this installation. It gets all of the settings, with the passwords, once the wizard is done." || return "${TUI_BACK}"
             continue
@@ -51,16 +66,18 @@ ESC = go back, nothing is saved." \
             asked=1
         fi
 
-        if preset_export "${file}" "${passwords[@]}"; then break; fi
+        if preset_export "${file}" "${passwords[@]}"; then
+            dialog_msgbox "Preset Saved" \
+                "Configuration preset saved to:\n  ${file}\n\n\
+You can load this preset on another machine using:\n\
+  ./install.sh --configure  (then select 'Load preset')${without}"
+            return "${TUI_NEXT}"
+        fi
         dialog_msgbox "Preset Not Saved" \
             "The preset could not be saved to:\n${file}\n\n\
 Give the path of a file, in a directory that can be written to." || return "${TUI_BACK}"
     done
 
-    dialog_msgbox "Preset Saved" \
-        "Configuration preset saved to:\n  ${file}\n\n\
-You can load this preset on another machine using:\n\
-  ./install.sh --configure  (then select 'Load preset')${without}"
-
+    ewarn "No preset was saved, going on without it"
     return "${TUI_NEXT}"
 }

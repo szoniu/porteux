@@ -209,7 +209,7 @@ PorteuX uses traditional sysvinit with `/etc/rc.d/` scripts:
 
 Since PorteuX's `/etc/passwd` lives inside a read-only squashfs module, the installer creates a first-boot script (`/etc/rc.d/rc.porteux-setup`) that runs via `rc.local` and sets up user accounts in the writable AUFS layer.
 
-The password hashes are not in it but in `/etc/.porteux-installer-accounts` (0600, `name:hash` lines). The script deletes that file once both passwords are set; when the account or a password fails, it stays and all is tried again at the next start (porteux#4). A new secret for the first start goes the same way, never into the script.
+The password hashes are not in it but in `/etc/.porteux-installer-accounts` (0600, `name:hash` lines). The script takes a name out once its password is set and deletes the file at the end; what failed is tried again at the next start, what is done is not (porteux#4). Without saved changes nothing of this is written: PorteuX would never read it. A new secret for the first start goes the same way, never into the script.
 
 #### Slackware conventions
 
@@ -554,7 +554,7 @@ tail -f /tmp/porteux-installer.log
   list of plain words, a new free-text one on the list of exceptions. `validate_config` asks the same function
 - `--install` without `--config` takes `/tmp/porteux-installer.conf` only when it belongs to root or to whoever ran `sudo` or `doas`, and nobody
   else may write to it (`require_own_config`, decided 30.12.2026). One that is not there stops it, too. After `su` nobody knows who asked: `--config`
-- **A preset has no password hashes unless asked for** (`preset_export <file> with-passwords`, decided 31.12.2026), and importing one without them drops those of the session: they belong to another user
+- **A preset has no password hashes unless asked for** (`preset_export <file> with-passwords`, decided 31.12.2026), and importing one without them drops those of the session: they belong to another user. `--install` with such a file asks for the account before the disk is touched (`require_account`)
 - Files in lib/ are NEVER executed directly — always sourced
 - **No chroot**: Unlike Void/Gentoo/Chimera installers, PorteuX never enters the installed system
 - **ISO extraction, not package installation**: The system is pre-built; we just copy it

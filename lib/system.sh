@@ -398,11 +398,14 @@ system_create_users() {
         return 0
     fi
 
-    # Determine config root (for persistence)
-    local config_root="${target}"
-    if [[ "${PERSISTENCE_MODE:-changes}" == "changes" ]]; then
-        config_root="${target}/${PORTEUX_CHANGES_DIR}"
+    # The account lives in the saved changes. Without them PorteuX never looks at what would be
+    # written here, so the hashes would only lie on the disk, open to whoever mounts it.
+    if [[ "${PERSISTENCE_MODE:-changes}" != "changes" ]]; then
+        ewarn "Without saved changes there is no account of yours: PorteuX starts with root/toor and guest/guest"
+        skipped_step_record "Your account and passwords: without saved changes PorteuX starts with root/toor and guest/guest every time"
+        return 0
     fi
+    local config_root="${target}/${PORTEUX_CHANGES_DIR}"
 
     # Create a script that will run on first boot to set up users
     # This is needed because PorteuX is a live system — /etc/passwd is in a squashfs module
@@ -421,7 +424,8 @@ system_create_users() {
     rm -f "${accounts}"
     ( umask 077
       if [[ -n "${root_hash}" ]]; then echo "root:${root_hash}" >> "${accounts}"; fi
-      if [[ -n "${user_name}" && -n "${user_hash}" ]]; then echo "${user_name}:${user_hash}" >> "${accounts}"; fi )
+      # "root" typed in as the login: the password of root is the one given for root
+      if [[ -n "${user_name}" && "${user_name}" != "root" && -n "${user_hash}" ]]; then echo "${user_name}:${user_hash}" >> "${accounts}"; fi )
 
     cat > "${firstboot_dir}/rc.porteux-setup" <<'SETUPEOF'
 #!/bin/sh
@@ -438,24 +442,39 @@ MARKER=/etc/.porteux-installer-firstboot-done
 # "name:hash", for root and the user. Deleted at the end.
 ACCOUNTS=/etc/.porteux-installer-accounts
 
-# Send everything to the log — make silent failures visible.
+# Send everything to the log — make silent failures visible. For root only: chpasswd can
+# quote a line it refuses.
+( umask 077; : >> "$LOG" )
 exec >>"$LOG" 2>&1
 echo "[$(date '+%F %T')] === porteux first-boot setup ==="
 
 if [ -f "$MARKER" ]; then
     echo "marker exists, skipping"
-    rm -f "$ACCOUNTS"     # the power went out in between
+    rm -f "$ACCOUNTS" "$ACCOUNTS.new"     # the power went out in between
     exit 0
 fi
 
 # set_password NAME: never on a command line, where ps shows it, nor in this log
 incomplete=""
 set_password() {
-    if ! grep -q "^$1:" "$ACCOUNTS" 2>/dev/null; then echo "  no password to set for $1, it has been done"; return 0; fi
-    grep "^$1:" "$ACCOUNTS" | /usr/sbin/chpasswd -e
+    # By name and not by a pattern: a login can have a dot in it
+    mine="" others=""
+    while IFS= read -r line; do
+        case "$line" in
+            "$1:"*) mine="$line" ;;
+            *) others="$others$line
+" ;;
+        esac
+    done 2>/dev/null < "$ACCOUNTS"
+    if [ -z "$mine" ]; then echo "  no password to set for $1, it has been done"; return 0; fi
+    printf '%s\n' "$mine" | /usr/sbin/chpasswd -e
     rc=$?
     echo "  chpasswd rc=$rc"
-    [ "$rc" -eq 0 ] || incomplete=yes
+    if [ "$rc" -ne 0 ]; then incomplete=yes; return 0; fi
+    # Done with this one: tried again for the other, it would set back a password changed since.
+    # First the new /etc/shadow has to be on the disk.
+    sync
+    ( umask 077; printf '%s' "$others" > "$ACCOUNTS.new" ) && mv -f "$ACCOUNTS.new" "$ACCOUNTS"
 }
 
 # Ensure dirs useradd touches actually exist (PorteuX module trims some).
@@ -532,8 +551,7 @@ else
 fi
 if [ "\$ours" = yes ]; then
     echo "setting password for ${user_name}..."
-    set_password ${user_name}
-    /usr/bin/id -u ${user_name} >/dev/null 2>&1 || incomplete=yes
+    if /usr/bin/id -u ${user_name} >/dev/null 2>&1; then set_password ${user_name}; else incomplete=yes; fi
 fi
 
 SETUPEOF
@@ -545,10 +563,8 @@ SETUPEOF
 if [ "$incomplete" = yes ]; then
     echo "not everything could be done, trying again at the next start"
 else
-    # First the new /etc/shadow has to be on the disk
-    sync
-    rm -f "$ACCOUNTS"
     touch "$MARKER"
+    rm -f "$ACCOUNTS" "$ACCOUNTS.new"
 fi
 echo "[$(date '+%F %T')] porteux first-boot setup complete"
 SETUPEOF
