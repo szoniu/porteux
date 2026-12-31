@@ -214,7 +214,21 @@ has_network() {
     ping -c 1 -W 3 cloudflare.com &>/dev/null && return 0
     ping -c 1 -W 3 google.com &>/dev/null && return 0
     timeout 8 bash -c 'exec 3<>/dev/tcp/github.com/443' &>/dev/null && return 0
-    timeout 8 bash -c 'exec 3<>/dev/tcp/cloudflare.com/443' &>/dev/null
+    timeout 8 bash -c 'exec 3<>/dev/tcp/cloudflare.com/443' &>/dev/null && return 0
+    # With a proxy as the only way out neither gets through, and what downloads does
+    [[ -n "${https_proxy:-${HTTPS_PROXY:-}}" ]] || return 1
+    local url
+    if command -v curl &>/dev/null; then
+        for url in https://github.com https://cloudflare.com; do
+            curl -fsSL --max-time 5 -o /dev/null "${url}" &>/dev/null && return 0
+        done
+    fi
+    if command -v wget &>/dev/null; then
+        for url in https://github.com https://cloudflare.com; do
+            wget -q -T 5 -t 1 -O /dev/null "${url}" &>/dev/null && return 0
+        done
+    fi
+    return 1
 }
 
 # mount_untouched <partition> <fstype> <dir> [option] — Look at a filesystem of

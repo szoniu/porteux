@@ -59,13 +59,15 @@ assert_eq "a text field does not agree to its default" "1" "$(_no_tty dialog_inp
 assert_eq "a password is not taken for an empty one" "1" "$(_no_tty dialog_passwordbox T text)"
 
 echo "=== A network that drops ping ==="
-_net() { ( ping() { return "$PING"; }; PING="$1" PORT="$2"; curl() { echo CURL >> "${T}/asked"; return 60; }; wget() { curl; }; fetch() { curl; }
+_net() { ( ping() { return "$PING"; }; PING="$1" PORT="$2"; curl() { echo CURL >> "${T}/asked"; return "${ANSWERS:-60}"; }; wget() { curl; }; fetch() { curl; }
     timeout() { echo "$*" >> "${T}/asked"; return "${PORT}"; }; : > "${T}/asked"; if has_network; then echo 0; else echo 1; fi ); }
 assert_eq "ping works" 0 "$(_net 0 1)"
 assert_eq "ping dropped, the server answers" 0 "$(_net 1 0)"
 assert_eq "…asked with a time limit, and not over HTTPS: the clock is set later, and with a wrong one no certificate is good" "yes" \
     "$([[ "$(cat "${T}/asked")" == [0-9]*" bash "*/dev/tcp/github.com/443* && "$(cat "${T}/asked")" != *CURL* ]] && echo yes || echo no)"
 assert_eq "nothing works" 1 "$(_net 1 1)"
+# With the proxy as the only way out neither of them gets through, and what downloads does
+assert_eq "only through a proxy: what it says counts" "0 1" "$(export https_proxy=http://proxy:3128; ANSWERS=0 _net 1 1) $(export HTTPS_PROXY=http://proxy:3128; _net 1 1)"
 
 echo "=== An EFI partition that cannot be written ==="
 # _esp_sync <what sync says about the ESP, nothing = fine> [phase] — said, noted for the end, checkpoints
