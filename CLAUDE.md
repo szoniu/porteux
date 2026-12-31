@@ -59,7 +59,7 @@ tui/                    — TUI screens
 ├── hw_detect.sh        — screen_hw_detect: detect_all_hardware + summary
 ├── disk_select.sh      — screen_disk_select: disk + scheme (auto/dual-boot/manual) + _shrink_wizard()
 ├── filesystem_select.sh — screen_filesystem_select: ext4/fat32/btrfs/xfs
-├── swap_config.sh      — screen_swap_config: none/partition/file
+├── swap_config.sh      — screen_swap_config: none/partition/file (no partition with dual-boot, no file on FAT32)
 ├── desktop_select.sh   — screen_desktop_select: 8 desktop variants (kde/xfce/lxqt/cinnamon/mate/gnome/lxde/cosmic)
 ├── gpu_config.sh       — screen_gpu_config: nvidia module yes/no, AMD/Intel info
 ├── display_server.sh   — screen_display_server: auto/wayland/x11 (COSMIC is
@@ -624,6 +624,7 @@ tail -f /tmp/porteux-installer.log
 - **PorteuX mounts every partition for writing at every start**, the live system and the installed one (`fstab()` in `finit` of the initrd; it asks for `nohd` and not for the documented `noauto`). Next to another system, or something nobody can look into, the installer puts `nohd from=UUID:<root>` into EVERY boot entry (`_leave_disks_alone_params`), only for releases with `boot/porteux/initrd.zst`. Then PorteuX lies under `/mnt/live/mnt/<dev>`, with a link to it in `/mnt` that it makes by itself, and `porteux-own-disks` in rc.local mounts the ESP where scripts look for it. Whoever looks for `/mnt/*` has to look there as well.
 - **No swap file on FAT32, none without room for it** (`SWAP_FILE_RESERVE_MIB`), and sizes are plain numbers of MiB: `dd count=4G` fills the disk.
 - **The swap file** is `/swapfile` on the partition of PorteuX; `/usr/local/sbin/porteux-swapfile` turns it on from rc.local, found by the UUID of the partition. Only with persistence.
+- **Dual-boot makes no swap partition**, only the root. So the wizard does not offer one there and `validate_config` stops a preset that has it (`swap_partition_is_made`); an installation continued by `--resume` can have one already.
 - **The swap partition** is turned on by PorteuX itself, from the list of disks that `nohd` leaves empty. Next to another system `/usr/local/sbin/porteux-swap-partition` does it from rc.local, only when `nohd` is in the boot line, and never when `blkid` calls it anything but `swap`: `swapon` writes over a hibernated session.
 - **A temporary file that root writes under a name derived from another one (`$tmp.new`) needs a directory of its own** (`mktemp -d`): everybody sees the names in `/tmp` and can put a link there first.
 - **The kernel of PorteuX has a driver called `ntfs`, and mount(8) asks only for `ntfs3`:** `mount_untouched` tries both, or Windows would be "unreadable".
