@@ -51,6 +51,19 @@ assert_eq "so does an eMMC or a card" "4 noresume" "$(_start TRAN=mmc)"
 assert_eq "nobody can say what disk it is" "4 noresume" "$(_start TRAN=)"
 assert_eq "installed again with another swap: the old parameter is gone" "4 noresume" "$(_start SWAP_TYPE=none "OLD_PARAM=resume=PARTUUID=old ")"
 
+echo "=== Next to another system, which PorteuX is told to leave alone ==="
+# _next_to_windows — the whole lines of both entries, after two runs
+_next_to_windows() {
+    ( MOUNTPOINT="$(mktemp -d -p "${T}")" SWAP_TYPE=partition SWAP_PARTITION=/dev/zz3 ROOT_PARTITION=/dev/zz2 TRAN=nvme PERSISTENCE_MODE=changes BOOT_MODE=normal USERNAME=jan
+      _other_systems_here() { return 0; }; get_uuid() { echo ROOT-1; }
+      mkdir -p "${MOUNTPOINT}/boot/grub" "${MOUNTPOINT}/boot/porteux"; touch "${MOUNTPOINT}/boot/porteux/initrd.zst"
+      printf '%s\n' 'menuentry "Graphics Mode" {' '	linux /boot/porteux/vmlinuz changes=EXIT:/porteux' '}' 'menuentry "Always Fresh" {' '	linux /boot/porteux/vmlinuz baseonly' '}' > "${MOUNTPOINT}/boot/grub/grub.cfg"
+      _apply_boot_config "${MOUNTPOINT}"; _apply_boot_config "${MOUNTPOINT}"
+      awk '$1=="linux" { $1=$2=""; sub(/^ +/, ""); print }' "${MOUNTPOINT}/boot/grub/grub.cfg" | paste -sd'|' >&3 ) 3>&1 >/dev/null 2>&1
+}
+assert_eq "both parameters, each once" \
+    "nohd from=UUID:ROOT-1 changes=/porteux login=jan resume=PARTUUID=swap-part-3|nohd from=UUID:ROOT-1 baseonly resume=PARTUUID=swap-part-3" "$(_next_to_windows)"
+
 echo ""
 echo "=== Results ==="
 echo "Passed: ${PASS}"
