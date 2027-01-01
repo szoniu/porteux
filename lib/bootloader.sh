@@ -302,6 +302,24 @@ _leave_disks_alone_params() {
     echo "nohd from=UUID:${uuid}"
 }
 
+# _hibernation_param — Where the kernel looks for a saved session: resume=, or noresume
+#
+# PorteuX turns on every swap partition it sees, and then the desktop offers hibernation.
+# Without resume= the session is saved and the next start does not look for it: the work is
+# lost, and so is the swap. noresume is read by elogind, which then does not offer it.
+#
+# The first stage of PorteuX knows nothing about it, the kernel itself looks for the session,
+# very early. It waits for the disks inside the computer, not for USB ones, cards and eMMC.
+_hibernation_param() {
+    local partuuid=""
+    if [[ "${SWAP_TYPE:-none}" == "partition" && -n "${SWAP_PARTITION:-}" ]]; then
+        case "$(lsblk -dnro TRAN "$(whole_disk_of "${SWAP_PARTITION}")" 2>/dev/null || true)" in
+            nvme|sata|ata|virtio) partuuid=$(get_partuuid "${SWAP_PARTITION}") || partuuid="" ;;
+        esac
+    fi
+    if [[ "${partuuid}" =~ ^[A-Za-z0-9-]+$ ]]; then echo "resume=PARTUUID=${partuuid}"; else echo "noresume"; fi
+}
+
 # _rewrite_boot_config — Apply persistence, default boot mode, and UMPC panel
 # rotation to PorteuX's syslinux config (porteux.cfg) in one awk pass.
 #
@@ -316,8 +334,9 @@ _leave_disks_alone_params() {
 # `changes` put changes=/<base> (plain folder mode — continuous save for a
 # permanent install, unlike upstream's live-only EXIT: buffer) on EVERY
 # persistent label, not just the default one; for `none` strip changes= from
-# every label (truly immutable); and prepend the UMPC rotation cmdline to every
-# APPEND. The pass is idempotent (safe on resume).
+# every label (truly immutable); prepend the UMPC rotation cmdline to every
+# APPEND; and say in each where a hibernated session is (_hibernation_param).
+# The pass is idempotent (safe on resume).
 #
 # WHY every label and not just DEFAULT: the installed system's whole
 # configuration — user accounts (rc.porteux-setup), passwords, hostname, locale,
@@ -361,12 +380,16 @@ _rewrite_boot_config() {
     alone=$(_leave_disks_alone_params)
     if [[ -n "${alone}" ]]; then einfo "Other systems are here: PorteuX will not mount their disks (${alone})"; fi
 
+    local hibernation
+    hibernation=$(_hibernation_param)
+
     local tmp grub=0
     if [[ "${cfg##*/}" == "grub.cfg" ]]; then grub=1; fi
     tmp="$(mktemp "${cfg}.XXXXXX")"
     awk -v deflabel="${deflabel}" -v persist="${persist}" \
         -v changes_param="${changes_param}" -v umpc="${umpc_cmdline}" \
-        -v login_param="${login_param}" -v grub="${grub}" -v alone="${alone}" '
+        -v login_param="${login_param}" -v grub="${grub}" -v alone="${alone}" \
+        -v hibernation="${hibernation}" '
     BEGIN {
         curlabel=""; default_done=0
         # The entries of grub.cfg (3.0 and later) under the labels of porteux.cfg
@@ -414,8 +437,12 @@ _rewrite_boot_config() {
             rest=rest " "
             while (rest ~ /[[:space:]]nohd[[:space:]]/) { sub(/[[:space:]]nohd[[:space:]]/, " ", rest) }
             gsub(/[[:space:]]from=[^[:space:]]*/, "", rest)
+            # Whichever entry was used, the session is looked for in the same place
+            while (rest ~ /[[:space:]]noresume[[:space:]]/) { sub(/[[:space:]]noresume[[:space:]]/, " ", rest) }
+            gsub(/[[:space:]]resume=[^[:space:]]*/, "", rest)
             sub(/[[:space:]]+$/, "", rest)
             if (alone != "") { rest=" " alone rest }
+            if (hibernation != "") { rest=rest " " hibernation }
             line=head rest
         }
         # GRUB takes the default before the entries, syslinux right after the first line
