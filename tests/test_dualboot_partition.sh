@@ -116,7 +116,16 @@ lsblk() {
 #   dense   partitions 1, 2, free space after them
 #   full    partitions 1, 3, no free space (3 is to be shrunk)
 #   dos     as dense, in an MS-DOS table
+export SYSFS_BLOCK="${TEST_TMPDIR}/sys"
 _disk() {
+    _layout "$1"
+    # What the kernel knows: the same
+    rm -rf "${SYSFS_BLOCK}"; local part start size
+    while read -r part start size; do
+        mkdir -p "${SYSFS_BLOCK}/${part##*/}"; echo "${start}" > "${SYSFS_BLOCK}/${part##*/}/start"; echo "${size}" > "${SYSFS_BLOCK}/${part##*/}/size"
+    done < <("${SFDISK}" --dump "${TARGET_DISK}" | sed -n 's|^\([^ ]*\) *: *start= *\([0-9]*\), *size= *\([0-9]*\).*|\1 \2 \3|p')
+}
+_layout() {
     TARGET_DISK="${TEST_TMPDIR}/dysk"
     rm -f "${TARGET_DISK}" "${TEST_TMPDIR}/kernel-ready"; truncate -s 60G "${TARGET_DISK}"
     local layout='label: gpt\nstart=1MiB, size=512MiB, name=ESP\n' gone=""
@@ -138,6 +147,7 @@ _run() {
     : > "${DONE}"
     (
         _disk "$1"
+        if [[ -n "${KERNEL_STALE:-}" ]]; then echo 4096 > "${SYSFS_BLOCK}/dysk3/start"; fi
         unset ROOT_PARTITION SWAP_PARTITION BOOT_PARTITION SHRINK_PARTITION
         PARTITION_SCHEME=dual-boot ESP_PARTITION="${TARGET_DISK}1" ESP_REUSE=yes
         FILESYSTEM="${FS:-ext4}" SWAP_TYPE=none DISK_ACTIONS=() DISK_STDIN=() DRY_RUN=0
@@ -313,6 +323,11 @@ _disk full; _before=$(_sizes)
 assert_eq "resize2fs failed: nothing is formatted" "ABORTED" "$(_failing)"
 assert_eq "the table is as it was" "${_before}" "$(_sizes)"
 assert_eq "the menu has no \"continue\", and asks again" "2 0" "$(wc -l < "${TEST_TMPDIR}/menu") $(grep -c 'continue' "${TEST_TMPDIR}/menu" || true)"
+# The program works on what the kernel calls dysk3, sfdisk on entry 3 of the table. Changed by
+# hand while the disk was busy, these are two places.
+assert_eq "the kernel has an older table: stops" "ABORTED" "$(export KERNEL_STALE=1; _run full)"
+assert_eq "nothing was run" "0" "$(grep -cE '^(resize2fs|e2fsck)' "${DONE}" || true)"
+assert_eq "the table is as it was, and it says why" "${_before} 1" "$(_sizes) $(grep -c "older partition table.*Nothing has been changed" "${TEST_TMPDIR}/out" || true)"
 # Anything else may have been done by hand in the shell of the same menu
 _by_hand() {
     MENU="${TEST_TMPDIR}/menu"; : > "${MENU}"
