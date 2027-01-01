@@ -6,6 +6,8 @@ source "${LIB_DIR}/protection.sh"
 # Action queue for two-phase disk operations
 declare -ga DISK_ACTIONS=()
 declare -ga DISK_STDIN=()
+# Set for an action that must not be skipped when it fails: the next one would cut off data
+declare -ga DISK_CRITICAL=()
 
 # --- Phase 1: Planning ---
 
@@ -18,6 +20,7 @@ _DUALBOOT_PARTS_BEFORE=""
 disk_plan_reset() {
     DISK_ACTIONS=()
     DISK_STDIN=()
+    DISK_CRITICAL=()
     _DUALBOOT_RESOLVE_ROOT=0
     _DUALBOOT_PARTS_BEFORE=""
 }
@@ -282,6 +285,7 @@ disk_plan_shrink() {
     local fstype="${SHRINK_PARTITION_FSTYPE:-}"
     local new_size="${SHRINK_NEW_SIZE_MIB}"
     local disk="${TARGET_DISK}"
+    local i first=${#DISK_ACTIONS[@]}
 
     # Anything else would resize the wrong entry of the table: that of the number its name ends in
     local part_num
@@ -354,10 +358,11 @@ umount "${tmp}"; rmdir "${tmp}"
     disk_plan_add_stdin "Resize partition table entry ${part_num} on ${disk}" \
         ",${new_size}MiB"$'\n' \
         sfdisk --force --no-reread -N "${part_num}" "${disk}"
+    for (( i = first; i < ${#DISK_ACTIONS[@]}; i++ )); do DISK_CRITICAL[i]=1; done
 
     # Reading the table again is not planned here: disk_execute_plan does it after every
     # sfdisk. partprobe ends with an error when something on the disk is in use, as a mounted
-    # ESP is, and an action that failed cannot be skipped.
+    # ESP is, and that is no reason to stop.
 }
 
 # _disk_plan_dualboot_root — queue mkfs for ROOT_PARTITION
@@ -574,11 +579,11 @@ wait_for_block_device() {
 
 # _reread_partition_table — make the kernel pick up a freshly written table
 _reread_partition_table() {
-    if command -v partprobe &>/dev/null; then
-        partprobe "${TARGET_DISK}" 2>/dev/null || true
-    else
-        blockdev --rereadpt "${TARGET_DISK}" 2>/dev/null || true
-    fi
+    # As a whole it is refused while any partition is in use, partx updates them one by one
+    partprobe "${TARGET_DISK}" 2>/dev/null || \
+        blockdev --rereadpt "${TARGET_DISK}" 2>/dev/null || \
+        partx --update "${TARGET_DISK}" 2>/dev/null || \
+        ewarn "The kernel has not read the new partition table of ${TARGET_DISK}: something on it is in use"
 }
 
 # _disk_list_partitions — partitions in the table on disk $1, one node per line
@@ -691,11 +696,11 @@ disk_execute_plan() {
             fi
         fi
 
-        # An action counts on the ones before it, so what failed cannot be skipped
+        local critical="${DISK_CRITICAL[$i]:-0}"
         if [[ -n "${stdin_data}" ]]; then
-            TRY_NO_CONTINUE=1 try "${desc}" bash -c "printf '%s' $(printf '%q' "${stdin_data}") | ${cmd}"
+            TRY_NO_CONTINUE="${critical}" try "${desc}" bash -c "printf '%s' $(printf '%q' "${stdin_data}") | ${cmd}"
         else
-            TRY_NO_CONTINUE=1 try "${desc}" bash -c "${cmd}"
+            TRY_NO_CONTINUE="${critical}" try "${desc}" bash -c "${cmd}"
         fi
 
         # The race is HERE, not after the loop: sfdisk writes the table and the

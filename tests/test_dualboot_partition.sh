@@ -62,7 +62,9 @@ for _cmd in mkfs.ext4 mkfs.btrfs mkfs.xfs mkfs.vfat mkswap partprobe udevadm e2f
 done
 printf '[ -z "$RESIZE_FAILS" ] || exit 1\n' >> "${STUBS}/resize2fs"
 printf 'exit "${E2FSCK_SAYS:-0}"\n' >> "${STUBS}/e2fsck"
+printf '[ -z "$MKFS_FAILS" ] || exit 1\n' >> "${STUBS}/mkfs.ext4"
 printf '[ -z "$PARTPROBE_FAILS" ] || exit 1\n' >> "${STUBS}/partprobe"
+printf '#!/bin/sh\n[ -z "$REREAD_FAILS" ] || exit 1\n' > "${STUBS}/partx"
 # Smaller after resize2fs, unless a scenario says that it did less than it was asked for
 printf '#!/bin/sh\necho "Block count:              ${EXT4_BLOCKS:-7680000}"\necho "Block size:               4096"\n' > "${STUBS}/dumpe2fs"
 # A btrfs on two disks, this partition being the second device of it
@@ -74,7 +76,7 @@ case "\$*" in
 esac
 STUB
 printf '#!/bin/sh\nexit 0\n' | tee "${STUBS}/mount" > "${STUBS}/umount"
-printf '#!/bin/sh\necho 512\n' > "${STUBS}/blockdev"   # sector size
+printf '#!/bin/sh\n[ "$1" != --rereadpt ] || [ -z "$REREAD_FAILS" ] || exit 1\necho 512\n' > "${STUBS}/blockdev"   # sector size
 # sfdisk is real unless a scenario asks for a failure
 cat > "${STUBS}/sfdisk" <<STUB
 #!/usr/bin/env bash
@@ -311,6 +313,15 @@ _disk full; _before=$(_sizes)
 assert_eq "resize2fs failed: nothing is formatted" "ABORTED" "$(_failing)"
 assert_eq "the table is as it was" "${_before}" "$(_sizes)"
 assert_eq "the menu has no \"continue\", and asks again" "2 0" "$(wc -l < "${TEST_TMPDIR}/menu") $(grep -c 'continue' "${TEST_TMPDIR}/menu" || true)"
+# Anything else may have been done by hand in the shell of the same menu
+_by_hand() {
+    MENU="${TEST_TMPDIR}/menu"; : > "${MENU}"
+    dialog_menu() { shift; printf '%s ' "$@" >> "${MENU}"; echo >> "${MENU}"; if [[ $(wc -l < "${MENU}") -lt 2 ]]; then echo continue; else echo abort; fi; }
+    DIALOG_CMD=true NON_INTERACTIVE=0; export MKFS_FAILS=1
+    _run full
+}
+assert_eq "a step after the shrinking can be skipped as before" "ROOT=dysk2 1" \
+    "$(_by_hand | sed 's/.*|//') $(grep -c continue "${TEST_TMPDIR}/menu" || true)"
 # A program that ends with 0 and has done less than it was asked for is believed by nobody
 assert_eq "ext4 is still too big: stops" "ABORTED" "$(export EXT4_BLOCKS=9000000; _run full)"
 assert_eq "the table is as it was" "${_before}" "$(_sizes)"
@@ -331,6 +342,7 @@ assert_eq "and it goes on" "mkfs.ext4 dysk2|ROOT=dysk2" "${_out}"
 assert_eq "e2fsck has mended something: goes on" "mkfs.ext4 dysk2|ROOT=dysk2" "$(export E2FSCK_SAYS=1; _run full)"
 # Something else on the disk is in use, as a mounted ESP is: partprobe says so with an error
 assert_eq "partprobe ends with an error: goes on" "mkfs.ext4 dysk2|ROOT=dysk2" "$(export PARTPROBE_FAILS=1; _run full)"
+assert_eq "and no other way works: it is said" "1" "$( (export PARTPROBE_FAILS=1 REREAD_FAILS=1; _run full) >/dev/null; grep -c "has not read the new partition table" "${TEST_TMPDIR}/out" | sed 's/^[1-9].*/1/')"
 assert_eq "e2fsck could not mend it: stops" "ABORTED" "$(export E2FSCK_SAYS=4; _run full)"
 assert_eq "and the table is as it was" "${_before}" "$(_sizes)"
 
