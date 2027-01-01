@@ -60,6 +60,20 @@ mkdir -p "${STUBS}"
 for _cmd in mkfs.ext4 mkfs.btrfs mkfs.xfs mkfs.vfat mkswap partprobe udevadm e2fsck resize2fs; do
     printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${_cmd}" "${DONE}" > "${STUBS}/${_cmd}"
 done
+printf '[ -z "$RESIZE_FAILS" ] || exit 1\n' >> "${STUBS}/resize2fs"
+printf 'exit "${E2FSCK_SAYS:-0}"\n' >> "${STUBS}/e2fsck"
+printf '[ -z "$PARTPROBE_FAILS" ] || exit 1\n' >> "${STUBS}/partprobe"
+# Smaller after resize2fs, unless a scenario says that it did less than it was asked for
+printf '#!/bin/sh\necho "Block count:              ${EXT4_BLOCKS:-7680000}"\necho "Block size:               4096"\n' > "${STUBS}/dumpe2fs"
+# A btrfs on two disks, this partition being the second device of it
+cat > "${STUBS}/btrfs" <<STUB
+#!/bin/sh
+case "\$*" in
+    "filesystem show"*) printf 'Label: none  uuid: 1\n\tTotal devices 2 FS bytes used 1\n\tdevid    1 size 99999997952 used 1 path /dev/elsewhere1\n\tdevid    2 size %s used 1 path %s\n' "\${BTRFS_BYTES:-31457280000}" "${TEST_TMPDIR}/dysk3" ;;
+    "filesystem resize"*) echo "btrfs \$3" >> "${DONE}" ;;
+esac
+STUB
+printf '#!/bin/sh\nexit 0\n' | tee "${STUBS}/mount" > "${STUBS}/umount"
 printf '#!/bin/sh\necho 512\n' > "${STUBS}/blockdev"   # sector size
 # sfdisk is real unless a scenario asks for a failure
 cat > "${STUBS}/sfdisk" <<STUB
@@ -126,7 +140,7 @@ _run() {
         PARTITION_SCHEME=dual-boot ESP_PARTITION="${TARGET_DISK}1" ESP_REUSE=yes
         FILESYSTEM="${FS:-ext4}" SWAP_TYPE=none DISK_ACTIONS=() DISK_STDIN=() DRY_RUN=0
         if [[ "$1" == full ]]; then
-            SHRINK_PARTITION="${TARGET_DISK}3" SHRINK_PARTITION_FSTYPE=ext4 SHRINK_NEW_SIZE_MIB=30000
+            SHRINK_PARTITION="${TARGET_DISK}3" SHRINK_PARTITION_FSTYPE="${SHRINK_FS-ext4}" SHRINK_NEW_SIZE_MIB=30000
         fi
         disk_execute_plan > "${TEST_TMPDIR}/out" 2>&1
         echo "ROOT=${ROOT_PARTITION:-}" >> "${DONE}"
@@ -250,18 +264,20 @@ echo "=== Shrinking btrfs: the name of the partition is an argument, not a comma
 _shrink_btrfs() {
     (
         local dir="${TEST_TMPDIR}/shrink" cmd; mkdir -p "${dir}"; : > "${dir}/done"
-        for cmd in mkdir mount umount btrfs; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${cmd}" "${dir}/done" > "${dir}/${cmd}"; done
-        chmod +x "${dir}"/{mkdir,mount,umount,btrfs}
+        for cmd in mount umount btrfs; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${cmd}" "${dir}/done" > "${dir}/${cmd}"; done
+        printf '[ "$2" != show ] || printf "\\tdevid    1 size 104857600 used 1 path /dev/dysk3\\n"\n' >> "${dir}/btrfs"
+        chmod +x "${dir}"/{mount,umount,btrfs}
         DISK_ACTIONS=() DISK_STDIN=() TARGET_DISK=/dev/dysk SHRINK_PARTITION="$1" SHRINK_PARTITION_FSTYPE=btrfs SHRINK_NEW_SIZE_MIB=100
-        disk_plan_shrink >/dev/null 2>&1
-        PATH="${dir}:${PATH}" bash -c "${DISK_ACTIONS[0]##*|||}"
-        paste -sd'|' "${dir}/done"
+        disk_plan_shrink >/dev/null 2>&1 || { echo refused; return 0; }
+        PATH="${dir}:${PATH}" bash -c "${DISK_ACTIONS[0]##*|||}" >/dev/null
+        grep -v 'filesystem show' "${dir}/done" | sed 's|/tmp/porteux-shrink-[^ ]*|DIR|' | paste -sd'|' -
     )
 }
 assert_eq "mounted, resized, unmounted" \
-    "mkdir -p /mnt/porteux-shrink-tmp|mount /dev/dysk3 /mnt/porteux-shrink-tmp|btrfs filesystem resize 100M /mnt/porteux-shrink-tmp|umount /mnt/porteux-shrink-tmp" \
+    "mount /dev/dysk3 DIR|btrfs filesystem resize 1:100M DIR|umount DIR" \
     "$(_shrink_btrfs /dev/dysk3)"
-assert_eq "a command in the name does not run" "0" "$(_shrink_btrfs "/dev/dysk3; touch ${TEST_TMPDIR}/ran; echo 3" >/dev/null 2>&1; find "${TEST_TMPDIR}" -name ran | wc -l)"
+assert_eq "a command in the name is not even planned" "refused" "$(_shrink_btrfs "/dev/dysk3; touch ${TEST_TMPDIR}/ran; echo 3")"
+assert_eq "and does not run" "0" "$(find "${TEST_TMPDIR}" -name ran | wc -l)"
 
 # ---------------------------------------------------------------------------
 echo "=== Disks phase: the root partition is never a guess ==="
@@ -279,6 +295,56 @@ _at_disks_phase() {
 }
 assert_eq "ESP is found, the other Linux is not taken as root" "esp=/dev/dysk1 root=" "$(_at_disks_phase preflight)"
 assert_eq "…nor with a disks checkpoint left in /tmp by another run" "esp=/dev/dysk1 root=" "$(_at_disks_phase disks)"
+
+echo ""
+echo "=== Shrinking that did not work ends the run (void#47) ==="
+# The entry in the table is cut after the filesystem. Cut alone, it ends in the middle of
+# somebody else's data, so "continue" is not offered and typed all the same it is no answer.
+_sizes() { "${SFDISK}" --dump "${TEST_TMPDIR}/dysk" | sed -n 's/.*size= *\([0-9]*\),.*/\1/p' | paste -sd' ' -; }
+_failing() {
+    MENU="${TEST_TMPDIR}/menu"; : > "${MENU}"
+    dialog_menu() { shift; printf '%s ' "$@" >> "${MENU}"; echo >> "${MENU}"; if [[ $(wc -l < "${MENU}") -lt 2 ]]; then echo continue; else echo abort; fi; }
+    DIALOG_CMD=true NON_INTERACTIVE=0; export RESIZE_FAILS=1
+    _run full
+}
+_disk full; _before=$(_sizes)
+assert_eq "resize2fs failed: nothing is formatted" "ABORTED" "$(_failing)"
+assert_eq "the table is as it was" "${_before}" "$(_sizes)"
+assert_eq "the menu has no \"continue\", and asks again" "2 0" "$(wc -l < "${TEST_TMPDIR}/menu") $(grep -c 'continue' "${TEST_TMPDIR}/menu" || true)"
+# A program that ends with 0 and has done less than it was asked for is believed by nobody
+assert_eq "ext4 is still too big: stops" "ABORTED" "$(export EXT4_BLOCKS=9000000; _run full)"
+assert_eq "the table is as it was" "${_before}" "$(_sizes)"
+assert_eq "btrfs is still too big: stops" "ABORTED" "$(export SHRINK_FS=btrfs BTRFS_BYTES=63000000000; _run full)"
+assert_eq "the table is as it was" "${_before}" "$(_sizes)"
+# Without the type only the entry in the table would be cut
+for _type in "" xfs; do
+    assert_eq "filesystem '${_type}': stops" "ABORTED" "$(export SHRINK_FS="${_type}"; _run full)"
+    assert_eq "and says why" "1" "$(grep -c "Refusing to shrink .*ntfs, ext4 or btrfs.*Nothing has been changed" "${TEST_TMPDIR}/out" || true)"
+    assert_eq "the table is as it was" "${_before}" "$(_sizes)"
+    assert_eq "and the configuration is refused before that" "1" "$( ( SHRINK_PARTITION=/dev/x1 SHRINK_PARTITION_FSTYPE="${_type}" SHRINK_NEW_SIZE_MIB=100; validate_config 2>/dev/null || true ) | grep -c 'SHRINK_PARTITION_FSTYPE=' || true)"
+done
+# Without a number btrfs resizes its first device, which here is on another disk
+_out=$(export SHRINK_FS=btrfs; _run full)
+assert_eq "btrfs on two disks: the device that is in this partition" "btrfs 2:30000M" "$(grep '^btrfs' "${DONE}" || true)"
+assert_eq "and it goes on" "mkfs.ext4 dysk2|ROOT=dysk2" "${_out}"
+# After a power cut e2fsck finds something to mend, and its 1 means "mended"
+assert_eq "e2fsck has mended something: goes on" "mkfs.ext4 dysk2|ROOT=dysk2" "$(export E2FSCK_SAYS=1; _run full)"
+# Something else on the disk is in use, as a mounted ESP is: partprobe says so with an error
+assert_eq "partprobe ends with an error: goes on" "mkfs.ext4 dysk2|ROOT=dysk2" "$(export PARTPROBE_FAILS=1; _run full)"
+assert_eq "e2fsck could not mend it: stops" "ABORTED" "$(export E2FSCK_SAYS=4; _run full)"
+assert_eq "and the table is as it was" "${_before}" "$(_sizes)"
+
+echo "=== Only a partition of this disk is shrunk ==="
+# The number for the table was taken from the end of the name: /dev/md2 cut off partition 2
+_shrink_number() { (
+    DISK_ACTIONS=() DISK_STDIN=(); SHRINK_PARTITION="$1" TARGET_DISK="$2" SHRINK_PARTITION_FSTYPE=ext4 SHRINK_NEW_SIZE_MIB=20000
+    if disk_plan_shrink >/dev/null 2>&1; then printf '%s\n' "${DISK_ACTIONS[@]}" | sed -n 's/.*sfdisk .*-N \([0-9]*\) .*/entry \1/p'; else echo "refused ${#DISK_ACTIONS[@]}"; fi ); }
+for _part in /dev/mapper/vg-root2 /dev/dm-2 /dev/md2 /dev/vdb2 /dev/vda; do
+    assert_eq "${_part}: refused, nothing planned" "refused 0" "$(_shrink_number "${_part}" /dev/vda)"
+done
+assert_eq "a partition of the disk: its own number" "entry 3" "$(_shrink_number /dev/vda3 /dev/vda)"
+assert_eq "the same where the disk ends in a digit" "entry 12" "$(_shrink_number /dev/nvme0n1p12 /dev/nvme0n1)"
+assert_eq "there another disk is not a partition" "refused 0" "$(_shrink_number /dev/nvme0n12 /dev/nvme0n1)"
 
 echo ""
 echo "=== Results ==="

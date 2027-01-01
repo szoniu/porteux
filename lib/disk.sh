@@ -262,40 +262,91 @@ disk_can_shrink_fstype() {
     esac
 }
 
+# _partition_number <device> <disk> — Its number in the partition table of this disk; 1 when it
+# is none of its partitions. An open container (vg-root2) and a RAID (/dev/md2) end in a digit
+# too, and lie on the disk as well.
+_partition_number() {
+    local part disk
+    part=$(readlink -f "$1" 2>/dev/null) || return 1
+    disk=$(readlink -f "$2" 2>/dev/null) || return 1
+    if [[ "${disk}" =~ [0-9]$ ]]; then disk+="p"; fi
+    [[ "${part}" == "${disk}"* && "${part#"${disk}"}" =~ ^[1-9][0-9]*$ ]] || return 1
+    echo "${part#"${disk}"}"
+}
+
 # disk_plan_shrink — Add shrink actions to DISK_ACTIONS[]
 # Requires: SHRINK_PARTITION, SHRINK_PARTITION_FSTYPE, SHRINK_NEW_SIZE_MIB
+# 1 when it must not be done, the reason in _SHRINK_REFUSED
 disk_plan_shrink() {
     local part="${SHRINK_PARTITION}"
-    local fstype="${SHRINK_PARTITION_FSTYPE}"
+    local fstype="${SHRINK_PARTITION_FSTYPE:-}"
     local new_size="${SHRINK_NEW_SIZE_MIB}"
     local disk="${TARGET_DISK}"
 
-    # Determine partition number from device path
+    # Anything else would resize the wrong entry of the table: that of the number its name ends in
     local part_num
-    part_num=$(echo "${part}" | sed 's/.*[^0-9]\([0-9]*\)$/\1/') || true
-
-    if [[ -z "${part_num}" ]]; then
-        eerror "Cannot determine partition number from ${part}"
+    if ! part_num=$(_partition_number "${part}" "${disk}"); then
+        _SHRINK_REFUSED="it is not a partition of ${disk}"
         return 1
     fi
 
     einfo "Planning shrink: ${part} (${fstype}) -> ${new_size} MiB"
 
+    # The size is read back after every resize. The next action cuts the entry in the table, so
+    # a filesystem that is still bigger, whatever the program has said, would lose its end.
+    # shellcheck disable=SC2016  # expanded by the bash that runs the action
+    local read_back='[ -n "${size}" ] && [ "${size}" -gt 0 ] || { echo "cannot read back the size of ${part}" >&2; exit 1; }
+size=$(( (size + 1048575) / 1048576 ))
+[ "${size}" -le "${new}" ] || { echo "${part} still has ${size} MiB, not ${new} MiB" >&2; exit 1; }'
+
     case "${fstype}" in
         ntfs)
+            # shellcheck disable=SC2016
             disk_plan_add "Shrink NTFS filesystem on ${part}" \
-                ntfsresize --force --size "${new_size}M" "${part}"
+                bash -c 'set -eu; part="$1" new="$2"
+ntfsresize --force --size "${new}M" "${part}"
+size=$(ntfsresize --info --force --no-action "${part}" 2>/dev/null | sed -n "s/.*urrent volume size: *\([0-9]*\) bytes.*/\1/p" | head -1)
+'"${read_back}" _ "${part}" "${new_size}"
             ;;
         ext4)
+            # 1 means "errors corrected", as after a power cut in the middle of this, and 2
+            # that besides a reboot is advised, which is for a mounted one
+            # shellcheck disable=SC2016
             disk_plan_add "Check ext4 filesystem on ${part}" \
-                e2fsck -f -y "${part}"
+                bash -c 'rc=0; e2fsck -f -y "$1" || rc=$?; [ "${rc}" -le 2 ]' _ "${part}"
+            # shellcheck disable=SC2016
             disk_plan_add "Shrink ext4 filesystem on ${part}" \
-                resize2fs "${part}" "${new_size}M"
+                bash -c 'set -eu; part="$1" new="$2"
+resize2fs "${part}" "${new}M"
+count=$(dumpe2fs -h "${part}" 2>/dev/null | sed -n "s/^Block count: *\([0-9]*\).*/\1/p" | head -1)
+block=$(dumpe2fs -h "${part}" 2>/dev/null | sed -n "s/^Block size: *\([0-9]*\).*/\1/p" | head -1)
+size=$(( ${count:-0} * ${block:-0} ))
+'"${read_back}" _ "${part}" "${new_size}"
             ;;
         btrfs)
+            # A size alone is for the first device of a btrfs, and on two disks that can be the
+            # other one: its end would be freed and the end of this partition cut off.
+            # shellcheck disable=SC2016
             disk_plan_add "Shrink btrfs filesystem on ${part}" \
-                bash -c 'mkdir -p "$1" && mount "$2" "$1" && btrfs filesystem resize "$3" "$1" && umount "$1"' \
-                _ /mnt/porteux-shrink-tmp "${part}" "${new_size}M"
+                bash -c 'set -eu; part=$(readlink -f "$1") new="$2"
+tmp=$(mktemp -d /tmp/porteux-shrink-XXXXXX)
+mount "${part}" "${tmp}" || { rmdir "${tmp}"; exit 1; }
+device() { btrfs filesystem show --raw "${tmp}" 2>/dev/null | sed -n "s|^[[:space:]]*devid[[:space:]]*\([0-9]*\)[[:space:]]*size[[:space:]]*\([0-9]*\).*path ${part}\$|\\$1|p" | head -1; }
+id=$(device 1); rc=1; size=""
+if [ -n "${id}" ]; then
+    rc=0; btrfs filesystem resize "${id}:${new}M" "${tmp}" || rc=$?
+    size=$(device 2)
+else
+    echo "btrfs does not say which of its devices ${part} is" >&2
+fi
+umount "${tmp}"; rmdir "${tmp}"
+[ "${rc}" -eq 0 ] || exit "${rc}"
+'"${read_back}" _ "${part}" "${new_size}"
+            ;;
+        *)
+            # Its entry in the table would be cut, and what is in it would not be smaller
+            _SHRINK_REFUSED="the filesystem to shrink has to be ntfs, ext4 or btrfs, not '${fstype}'"
+            return 1
             ;;
     esac
 
@@ -304,14 +355,9 @@ disk_plan_shrink() {
         ",${new_size}MiB"$'\n' \
         sfdisk --force --no-reread -N "${part_num}" "${disk}"
 
-    # Re-read partition table (partprobe preferred, blockdev as fallback)
-    if command -v partprobe &>/dev/null; then
-        disk_plan_add "Re-read partition table on ${disk}" \
-            partprobe "${disk}"
-    else
-        disk_plan_add "Re-read partition table on ${disk}" \
-            blockdev --rereadpt "${disk}"
-    fi
+    # Reading the table again is not planned here: disk_execute_plan does it after every
+    # sfdisk. partprobe ends with an error when something on the disk is in use, as a mounted
+    # ESP is, and an action that failed cannot be skipped.
 }
 
 # _disk_plan_dualboot_root — queue mkfs for ROOT_PARTITION
@@ -346,7 +392,7 @@ disk_plan_dualboot() {
 
     # Shrink existing partition first if requested
     if [[ -n "${SHRINK_PARTITION:-}" ]]; then
-        disk_plan_shrink
+        disk_plan_shrink || die "Refusing to shrink ${SHRINK_PARTITION}: ${_SHRINK_REFUSED}. Nothing has been changed"
     fi
 
     # ESP is reused, never formatted
@@ -645,10 +691,11 @@ disk_execute_plan() {
             fi
         fi
 
+        # An action counts on the ones before it, so what failed cannot be skipped
         if [[ -n "${stdin_data}" ]]; then
-            try "${desc}" bash -c "printf '%s' $(printf '%q' "${stdin_data}") | ${cmd}"
+            TRY_NO_CONTINUE=1 try "${desc}" bash -c "printf '%s' $(printf '%q' "${stdin_data}") | ${cmd}"
         else
-            try "${desc}" bash -c "${cmd}"
+            TRY_NO_CONTINUE=1 try "${desc}" bash -c "${cmd}"
         fi
 
         # The race is HERE, not after the loop: sfdisk writes the table and the
