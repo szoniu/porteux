@@ -101,7 +101,7 @@ assert_eq "its first part in the first sector" "$(_bytes "${T}/boot.img" 0 3) $(
 assert_eq "…told not to guess the drive, like grub-install does it" "9090" "$(dd if="${D}" bs=1 skip=102 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
 assert_eq "the partition table and the parameters of the disk are as they were" "${before}" "$(_bytes "${D}" 3 87) $(_bytes "${D}" 440 72)"
 assert_eq "…and so is the first partition" "${rest}" "$(_bytes "${D}" $(( 2048 * 512 )) 4096)"
-assert_eq "kernel and settings on the FAT partition, where every GRUB can read them" "yes APPEND changes=/porteux" \
+assert_eq "kernel and settings on the FAT partition, where every GRUB can read them" "yes APPEND changes=/porteux noresume" \
     "$([[ -f "${MOUNTPOINT}/boot/efi/boot/porteux/vmlinuz" ]] && echo yes) $(grep APPEND "${MOUNTPOINT}/boot/efi/boot/porteux/porteux.cfg")"
 assert_eq "no entry in a firmware that has none" "" "$(cat "${T}/calls")"
 
@@ -129,7 +129,7 @@ assert_eq "UEFI: the start of the disk is left alone" "OK entry ${before}" "$(_i
 _table bios none > /dev/null; before=$(_bytes "${D}" 440 72)
 assert_eq "2.x: installed" OK "$(_install 2 bios)"
 assert_eq "extlinux from the ISO, on the FAT partition" "extlinux --install ${MOUNTPOINT}/boot/efi/boot/syslinux" "$(grep '^extlinux' "${T}/calls")"
-assert_eq "its settings, next to the kernel it starts" "APPEND changes=/porteux" "$(grep APPEND "${MOUNTPOINT}/boot/efi/boot/syslinux/porteux.cfg")"
+assert_eq "its settings, next to the kernel it starts" "APPEND changes=/porteux noresume" "$(grep APPEND "${MOUNTPOINT}/boot/efi/boot/syslinux/porteux.cfg")"
 assert_eq "…its own installer is only unpacked, not run" 1 "$(grep -c '^run .*--noexec' "${T}/calls" || true)"
 assert_eq "its first sector, with the partition table as it was" "$(_bytes "${T}/mbr.bin" 0 440) ${before}" "$(_bytes "${D}" 0 440) $(_bytes "${D}" 440 72)"
 eval "$(declare -f _install | sed 's/^_install /_install_bare /; s/( if \[\[ "\$2" == efi/rm -rf "${MOUNTPOINT}\/boot\/"*.run "${MOUNTPOINT}\/boot\/grub"; &/')"
