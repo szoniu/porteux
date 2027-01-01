@@ -302,6 +302,24 @@ _leave_disks_alone_params() {
     echo "nohd from=UUID:${uuid}"
 }
 
+# _swap_is_only_ours — Did this installation make the swap partition, on a disk of its own?
+#
+# A partition typed in by hand, or next to others, can be used by another system as well, and
+# hold its session. The kernel, told to look there, wipes out one it cannot use.
+_swap_is_only_ours() {
+    [[ "${PARTITION_SCHEME:-}" == "auto" && -n "${ROOT_PARTITION:-}" && -n "${SWAP_PARTITION:-}" ]] || return 1
+    local list part type ours
+    list=$(lsblk -lnpo PATH,TYPE "$(whole_disk_of "${SWAP_PARTITION}")" 2>/dev/null) && [[ -n "${list}" ]] || return 1
+    while read -r part type; do
+        if [[ "${type}" != "part" ]]; then continue; fi
+        for ours in "${ROOT_PARTITION}" "${SWAP_PARTITION}" "${ESP_PARTITION:-}"; do
+            if same_device "${part}" "${ours}"; then continue 2; fi
+        done
+        return 1
+    done <<< "${list}"
+    return 0
+}
+
 # _hibernation_param — Where the kernel looks for a saved session: resume=, or noresume
 #
 # PorteuX turns on every swap partition it sees, and then the desktop offers hibernation.
@@ -312,7 +330,7 @@ _leave_disks_alone_params() {
 # very early. It waits for the disks inside the computer, not for USB ones, cards and eMMC.
 _hibernation_param() {
     local partuuid=""
-    if [[ "${SWAP_TYPE:-none}" == "partition" && -n "${SWAP_PARTITION:-}" ]]; then
+    if [[ "${SWAP_TYPE:-none}" == "partition" ]] && _swap_is_only_ours; then
         case "$(lsblk -dnro TRAN "$(whole_disk_of "${SWAP_PARTITION}")" 2>/dev/null || true)" in
             nvme|sata|ata|virtio) partuuid=$(get_partuuid "${SWAP_PARTITION}") || partuuid="" ;;
         esac
