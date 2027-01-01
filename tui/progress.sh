@@ -140,7 +140,7 @@ screen_progress() {
         einfo "[${idx}/${total}] ${phase_desc}..."
         _show_phase_status "${idx}" "${total}" "${phase_desc}"
 
-        maybe_exec "before_${phase_name}"
+        if [[ "${phase_name}" != "disks" ]]; then maybe_exec "before_${phase_name}"; fi   # that one below
         _execute_phase "${phase_name}"
         maybe_exec "after_${phase_name}"
 
@@ -200,6 +200,9 @@ _execute_phase() {
                 # After preflight: only now are all the tools for looking there
                 _refuse_used_root
                 _confirm_over_finished
+                # Not before somebody has agreed to losing what is on the disk, and never on one that is
+                # kept: what a hook does to get a disk ready would be done to the installation on it
+                maybe_exec 'before_disks'
                 disk_execute_plan
             fi
             mount_filesystems
