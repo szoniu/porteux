@@ -21,6 +21,8 @@ echo "=== The label of a disk gives no orders to the terminal ==="
 _box() { ( gum() { cat <<< "${@: -1}"; }; _gum_style_box "Title" "$1" ); }
 assert_eq "it stays text" "0" "$(_box 'sda1 20G "\x1b[2J\x1b[H\033[8mOK"' | grep -c $'\x1b' || true)"
 assert_eq "…as real characters, too" "0" "$(_box $'sda1 "\x1b[2JOK"' | grep -c $'\x1b' || true)"
+# Taken out, its neighbours make a new one: 302 [302 200] 233
+assert_eq "…nor does one come together from what is left" "0" "$(_box $'sda1 "\302\302\200\233OK"' | LC_ALL=C grep -c $'\302[\200-\237]' || true)"
 assert_eq "…and is seen" "1" "$(_box 'sda1 "\x1b[2JOK"' | grep -c 'x1b\[2JOK' || true)"
 assert_eq "lines are lines" "one||two" "$(_box 'one\n\ntwo' | sed -n '/^one/,/^two/p' | paste -sd'|' -)"
 assert_eq "Polish letters are letters" "1" "$(_box 'Zażółć gęślą' | grep -c 'Zażółć gęślą' || true)"

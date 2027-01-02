@@ -321,7 +321,7 @@ _gum_backtitle() {
 # label of a disk could clear the screen, above the question about ERASE as well.
 dialog_text() {
     printf '%s' "${1//\\n/$'\n'}" | LC_ALL=C tr -d '\001-\010\013-\037\177' | \
-        LC_ALL=C sed "s/$(printf '\302[\200-\237]')//g"
+        LC_ALL=C sed "s/$(printf '\302[\200-\237]')/?/g"    # taken out, its neighbours could make a new one
 }
 
 # Styled box with rounded border and cyan header — matches dialogrc theme
