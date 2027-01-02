@@ -541,9 +541,24 @@ detect_installed_oses() {
 
     einfo "Scanning for installed operating systems..."
 
-    local part fstype
+    # BitLocker: nobody can look into it, and an old blkid has no name for it, so a whole Windows
+    # looked like an empty partition. Only partitions: a whole disk or a CD is not read.
+    local part type fstype
+    while read -r part type fstype; do
+        [[ "${type}" == "part" ]] || continue
+        case "${fstype}" in
+            BitLocker) ;;
+            ""|ntfs)   _is_bitlocker "${part}" || continue ;;
+            *)         continue ;;
+        esac
+        DETECTED_OSES["${part}"]="Windows (BitLocker encrypted)"
+        WINDOWS_DETECTED=1
+    done < <(lsblk -lno PATH,TYPE,FSTYPE 2>/dev/null)
+    export WINDOWS_DETECTED
+
     while IFS=' ' read -r part fstype; do
         [[ -z "${part}" || -z "${fstype}" ]] && continue
+        if [[ "${DETECTED_OSES[${part}]:-}" == *BitLocker* ]]; then continue; fi
 
         # Skip ESP partitions
         local esp

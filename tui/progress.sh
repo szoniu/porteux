@@ -352,8 +352,10 @@ _finished_systems() {
     fi
     while read -r part fstype; do
         rc=0
+        case "${fstype}" in ""|ntfs) if _is_bitlocker "${part}"; then fstype="BitLocker"; fi ;; esac
         case "${fstype}" in
             ""|swap) continue ;;
+            BitLocker) rc=33 ;;
             # One active volume says nothing about the others in the group
             LVM2_member) rc=33 ;;
             crypto_LUKS|*_member)
