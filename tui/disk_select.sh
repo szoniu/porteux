@@ -79,6 +79,7 @@ Make sure you have a full backup before continuing." || true
         [[ "${pdev}" == "${esp_partition}" ]] && continue
         [[ -z "${pfstype}" ]] && continue
         disk_can_shrink_fstype "${pfstype}" || continue
+        if _is_bitlocker "${pdev}"; then continue; fi     # an old blkid calls it NTFS
 
         # Check resize tools available (skip if missing)
         case "${pfstype}" in
