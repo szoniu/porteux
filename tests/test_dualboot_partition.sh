@@ -348,8 +348,12 @@ assert_eq "nothing was run, and it says why" "${_before} 0 1" "$(_says "used spa
 assert_eq "exactly that much is enough" "mkfs.ext4 dysk2|ROOT=dysk2" "$(export USED_MIB=28976; _run full)"
 assert_eq "NTFS: first a trial, then the size, then it is read back" "mkfs.ext4 dysk2|ROOT=dysk2 trial real info" \
     "$(export SHRINK_FS=ntfs; _run full) $(sed -n 's/^ntfsresize .*--info.*/info/p; s/^ntfsresize --no-action .*/trial/p; s/^ntfsresize --force --size.*/real/p' "${DONE}" | paste -sd' ' -)"
+# An M of ntfsresize is a million bytes, so close to what is used the wizard said yes and it said no.
+# One MiB less than the partition, for the copy of the boot sector behind the filesystem.
+assert_eq "both times the size in bytes, 1 MiB less than the partition" "--size 31456231424" "$( (export SHRINK_FS=ntfs; _run full) >/dev/null; grep -o -- '--size [^ ]*' "${DONE}" | sort -u | paste -sd' ' -)"
 assert_eq "the trial says no: stops before the size is changed" "ABORTED 0" "$(export SHRINK_FS=ntfs NTFS_REFUSES=1; _run full) $(grep -c '^ntfsresize --force --size' "${DONE}" || true)"
 assert_eq "and the table is as it was" "${_before}" "$(_sizes)"
+assert_eq "a disk named by a link (/dev/disk/by-id) is the same disk" "0" "$( (_disk full; ln -sfn "${TARGET_DISK}" "${TEST_TMPDIR}/by-id"; TARGET_DISK="${TEST_TMPDIR}/by-id"; _kernel_sees_table) >/dev/null 2>&1; echo $?)"
 # Anything else may have been done by hand in the shell of the same menu
 _by_hand() {
     MENU="${TEST_TMPDIR}/menu"; : > "${MENU}"
