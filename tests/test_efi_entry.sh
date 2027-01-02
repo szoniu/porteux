@@ -83,5 +83,7 @@ assert_eq "its libraries come from there, not from this system" "2" "$(LD_LIBRAR
 assert_eq "it runs" "version 18" "$(LD_LIBRARY_PATH="${T}/efibootmgr" "${T}/efibootmgr/efibootmgr" --version 2>&1)"
 
 echo ""
-echo "Results: ${PASS} passed, ${FAIL} failed"
+echo "=== Results ==="
+echo "Passed: ${PASS}"
+echo "Failed: ${FAIL}"
 [[ ${FAIL} -eq 0 ]]
