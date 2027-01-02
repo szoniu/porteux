@@ -265,6 +265,15 @@ disk_can_shrink_fstype() {
     esac
 }
 
+# _is_bitlocker <partition> — Read from its header: an old blkid has no name for it, and one
+# on a removable disk can look like NTFS
+_is_bitlocker() {
+    local sig
+    [[ -r "$1" ]] || return 1
+    sig=$(dd if="$1" bs=1 skip=3 count=8 2>/dev/null | tr -d '\0') || return 1
+    [[ "${sig}" == "-FVE-FS-" ]]
+}
+
 # _partition_number <device> <disk> — Its number in the partition table of this disk; 1 when it
 # is none of its partitions. An open container (vg-root2) and a RAID (/dev/md2) end in a digit
 # too, and lie on the disk as well.
@@ -294,6 +303,19 @@ disk_plan_shrink() {
         return 1
     fi
 
+    if _is_bitlocker "${part}"; then
+        _SHRINK_REFUSED="it is a BitLocker-encrypted volume, which no Linux tool can resize. Shrink it from Windows instead"
+        return 1
+    fi
+
+    # The wizard does not offer less, but the size can come from a file somebody has edited
+    local used_mib margin=1024
+    used_mib=$(disk_get_partition_used_mib "${part}" "${fstype}")
+    if [[ "${used_mib}" =~ ^[0-9]+$ && "${used_mib}" -gt 0 ]] && (( new_size < used_mib + margin )); then
+        _SHRINK_REFUSED="the requested ${new_size} MiB is below the used space ${used_mib} MiB + ${margin} MiB safety margin"
+        return 1
+    fi
+
     einfo "Planning shrink: ${part} (${fstype}) -> ${new_size} MiB"
 
     # The size is read back after every resize. The next action cuts the entry in the table, so
@@ -305,6 +327,9 @@ size=$(( (size + 1048575) / 1048576 ))
 
     case "${fstype}" in
         ntfs)
+            # A trial first: against the real layout, and it changes nothing when it says no
+            disk_plan_add "Validate NTFS shrink on ${part} (dry-run)" \
+                ntfsresize --no-action --force --size "${new_size}M" "${part}"
             # shellcheck disable=SC2016
             disk_plan_add "Shrink NTFS filesystem on ${part}" \
                 bash -c 'set -eu; part="$1" new="$2"

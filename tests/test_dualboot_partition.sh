@@ -67,6 +67,16 @@ printf '[ -z "$PARTPROBE_FAILS" ] || exit 1\n' >> "${STUBS}/partprobe"
 printf '#!/bin/sh\n[ -z "$REREAD_FAILS" ] || exit 1\n' > "${STUBS}/partx"
 # Smaller after resize2fs, unless a scenario says that it did less than it was asked for
 printf '#!/bin/sh\necho "Block count:              ${EXT4_BLOCKS:-7680000}"\necho "Block size:               4096"\n' > "${STUBS}/dumpe2fs"
+# Says no to a size in its trial run when a scenario wants that
+cat > "${STUBS}/ntfsresize" <<STUB
+#!/bin/sh
+echo "ntfsresize \$*" >> "${DONE}"
+case "\$*" in
+    *--info*)      echo "Current volume size: 30000000000 bytes (30000 MB)" ;;
+    *--no-action*) [ -z "\$NTFS_REFUSES" ] || exit 1 ;;
+esac
+STUB
+chmod +x "${STUBS}/ntfsresize"
 # A btrfs on two disks, this partition being the second device of it
 cat > "${STUBS}/btrfs" <<STUB
 #!/bin/sh
@@ -93,7 +103,7 @@ export PATH="${STUBS}:${PATH}"
 cleanup_target_disk() { :; }
 wait_for_block_device() { return 0; }
 sleep() { :; }
-disk_get_partition_used_mib() { echo 1000; }
+disk_get_partition_used_mib() { echo "${USED_MIB:-1000}"; }
 # The kernel's view. udev re-reads the table on its own, and for a moment some
 # partitions are missing: the first list here lacks the last one.
 lsblk() {
@@ -147,6 +157,7 @@ _run() {
     : > "${DONE}"
     (
         _disk "$1"
+        rm -f "${TARGET_DISK}3"; if [[ -n "${BITLOCKER:-}" ]]; then printf 'xxx-FVE-FS-' > "${TARGET_DISK}3"; fi
         if [[ -n "${KERNEL_STALE:-}" ]]; then echo 4096 > "${SYSFS_BLOCK}/dysk3/start"; fi
         unset ROOT_PARTITION SWAP_PARTITION BOOT_PARTITION SHRINK_PARTITION
         PARTITION_SCHEME=dual-boot ESP_PARTITION="${TARGET_DISK}1" ESP_REUSE=yes
@@ -279,7 +290,7 @@ _shrink_btrfs() {
         for cmd in mount umount btrfs; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "${cmd}" "${dir}/done" > "${dir}/${cmd}"; done
         printf '[ "$2" != show ] || printf "\\tdevid    1 size 104857600 used 1 path /dev/dysk3\\n"\n' >> "${dir}/btrfs"
         chmod +x "${dir}"/{mount,umount,btrfs}
-        DISK_ACTIONS=() DISK_STDIN=() TARGET_DISK=/dev/dysk SHRINK_PARTITION="$1" SHRINK_PARTITION_FSTYPE=btrfs SHRINK_NEW_SIZE_MIB=100
+        USED_MIB=0 DISK_ACTIONS=() DISK_STDIN=() TARGET_DISK=/dev/dysk SHRINK_PARTITION="$1" SHRINK_PARTITION_FSTYPE=btrfs SHRINK_NEW_SIZE_MIB=100
         disk_plan_shrink >/dev/null 2>&1 || { echo refused; return 0; }
         PATH="${dir}:${PATH}" bash -c "${DISK_ACTIONS[0]##*|||}" >/dev/null
         grep -v 'filesystem show' "${dir}/done" | sed 's|/tmp/porteux-shrink-[^ ]*|DIR|' | paste -sd'|' -
@@ -328,6 +339,17 @@ assert_eq "the menu has no \"continue\", and asks again" "2 0" "$(wc -l < "${TES
 assert_eq "the kernel has an older table: stops" "ABORTED" "$(export KERNEL_STALE=1; _run full)"
 assert_eq "nothing was run" "0" "$(grep -cE '^(resize2fs|e2fsck)' "${DONE}" || true)"
 assert_eq "the table is as it was, and it says why" "${_before} 1" "$(_sizes) $(grep -c "older partition table.*Nothing has been changed" "${TEST_TMPDIR}/out" || true)"
+# Refused while it is planned, so nothing has run
+_says() { echo "$(_sizes) $(grep -cE '^(resize2fs|e2fsck|btrfs|ntfsresize)' "${DONE}" || true) $(grep -c "Refusing to shrink.*$1.*Nothing has been changed" "${TEST_TMPDIR}/out" || true)"; }
+assert_eq "BitLocker, whatever the configuration calls it: stops" "ABORTED" "$(export BITLOCKER=1 SHRINK_FS=ntfs; _run full)"
+assert_eq "nothing was run, and it says why" "${_before} 0 1" "$(_says BitLocker)"
+assert_eq "less than what is used and 1 GiB: stops" "ABORTED" "$(export USED_MIB=28977; _run full)"
+assert_eq "nothing was run, and it says why" "${_before} 0 1" "$(_says "used space 28977 MiB")"
+assert_eq "exactly that much is enough" "mkfs.ext4 dysk2|ROOT=dysk2" "$(export USED_MIB=28976; _run full)"
+assert_eq "NTFS: first a trial, then the size, then it is read back" "mkfs.ext4 dysk2|ROOT=dysk2 trial real info" \
+    "$(export SHRINK_FS=ntfs; _run full) $(sed -n 's/^ntfsresize .*--info.*/info/p; s/^ntfsresize --no-action .*/trial/p; s/^ntfsresize --force --size.*/real/p' "${DONE}" | paste -sd' ' -)"
+assert_eq "the trial says no: stops before the size is changed" "ABORTED 0" "$(export SHRINK_FS=ntfs NTFS_REFUSES=1; _run full) $(grep -c '^ntfsresize --force --size' "${DONE}" || true)"
+assert_eq "and the table is as it was" "${_before}" "$(_sizes)"
 # Anything else may have been done by hand in the shell of the same menu
 _by_hand() {
     MENU="${TEST_TMPDIR}/menu"; : > "${MENU}"
