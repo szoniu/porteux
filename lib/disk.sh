@@ -270,7 +270,8 @@ disk_can_shrink_fstype() {
 _is_bitlocker() {
     local sig
     [[ -r "$1" ]] || return 1
-    sig=$(dd if="$1" bs=1 skip=3 count=8 2>/dev/null | tr -d '\0') || return 1
+    # A drive that does not answer would hold up the whole look at the hardware
+    sig=$(timeout 3 dd if="$1" bs=1 skip=3 count=8 2>/dev/null | tr -d '\0') || return 1
     [[ "${sig}" == "-FVE-FS-" ]]
 }
 

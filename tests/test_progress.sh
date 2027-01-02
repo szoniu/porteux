@@ -167,6 +167,7 @@ assert_contains "…with a reason" "was not shut down properly" "$(cat "${T}/err
 _hooked() { HOOKS_DIR="${T}/hooks"; mkdir -p "${HOOKS_DIR}"; printf '#!/bin/sh\nexit 0\n' > "${HOOKS_DIR}/before_disks.sh"; chmod +x "${HOOKS_DIR}/before_disks.sh"; }
 blkid() { [[ -z "${BLANK:-}" ]] || return 2; }
 assert_eq "…nothing on it yet, and a hook to format it: goes on, looked into once it is mounted" "FORMAT mount iso end" "$(_hooked; BLANK=1 UNMOUNTABLE=1 _used manual)"
+assert_eq "…BitLocker under an old blkid looks the same: stop before the hook" "STOP" "$(_hooked; _is_bitlocker() { return 0; }; BLANK=1 UNMOUNTABLE=1 _used manual)"
 assert_eq "…and a system that is there then: stop" "STOP" "$(_hooked; BLANK=1 UNMOUNTABLE=1 APPEARS="disks finalize" _used manual | sed 's/.* //')"
 assert_eq "…no hook: stop" "STOP" "$(HOOKS_DIR="${T}/none"; BLANK=1 UNMOUNTABLE=1 _used manual)"
 assert_eq "…a hook, and something on it that cannot be read: stop" "STOP" "$(_hooked; UNMOUNTABLE=1 _used manual)"

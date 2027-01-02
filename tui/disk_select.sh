@@ -2,6 +2,16 @@
 # tui/disk_select.sh — Disk selection + partition scheme
 source "${LIB_DIR}/protection.sh"
 
+# _opaque_contents — What to say about a partition nobody can look into
+# Empty for everything else.
+_opaque_contents() {
+    case "$1" in
+        crypto_LUKS) echo "encrypted data, possibly a whole system" ;;
+        LVM2_member) echo "LVM, possibly a whole system" ;;
+        BitLocker)   echo "BitLocker, probably Windows" ;;
+    esac
+}
+
 # _get_partition_info_for_dialog — Build rich partition list with OS info
 # Args: disk esp_partition
 # Populates: part_items[] (tag, description pairs) and DANGEROUS_PARTITIONS[]
@@ -29,6 +39,10 @@ _get_partition_info_for_dialog() {
         if [[ -n "${DETECTED_OSES[${pdev}]:-}" ]]; then
             desc+=" [${DETECTED_OSES[${pdev}]}]"
             DANGEROUS_PARTITIONS["${pdev}"]="${DETECTED_OSES[${pdev}]}"
+        elif [[ -n "$(_opaque_contents "${pfstype}")" ]]; then
+            # Nobody can see what is inside, and it is always formatted (void#45)
+            DANGEROUS_PARTITIONS["${pdev}"]="$(_opaque_contents "${pfstype}")"
+            desc+=" [${DANGEROUS_PARTITIONS[${pdev}]}]"
         fi
 
         part_items+=("${pdev}" "${desc}")
@@ -65,6 +79,7 @@ Make sure you have a full backup before continuing." || true
         [[ "${pdev}" == "${esp_partition}" ]] && continue
         [[ -z "${pfstype}" ]] && continue
         disk_can_shrink_fstype "${pfstype}" || continue
+        if _is_bitlocker "${pdev}"; then continue; fi     # an old blkid calls it NTFS
 
         # Check resize tools available (skip if missing)
         case "${pfstype}" in
