@@ -322,6 +322,10 @@ _refuse_used_root() {
         # Not readable is not empty: mounting it for the installation would replay the
         # journal of a system that is perhaps only hibernated
         if [[ ${rc} -eq 32 ]]; then
+            # Nothing on it at all (2 of blkid), and a hook is there to format it: looked into
+            # once it is mounted
+            local blank=0; blkid -p "${ROOT_PARTITION}" >/dev/null 2>&1 || blank=$?
+            if [[ ${blank} -eq 2 ]] && hook_exists before_disks; then return 0; fi
             die "${ROOT_PARTITION} cannot be looked into, so it is not clear whether a system is on it. Nothing was changed. Format the partition, or mount it once by hand."
         fi
         if [[ -z "${file}" ]] && journal_knows_more "${ROOT_PARTITION}" "$(fstype_on "${ROOT_PARTITION}" "${FILESYSTEM:-ext4}")"; then

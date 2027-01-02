@@ -163,6 +163,13 @@ assert_eq "…it cannot be read: that is not \"empty\", and mounting it would wr
 assert_contains "…with a reason" "cannot be looked into" "$(cat "${T}/err")"
 assert_eq "…nothing is seen, but it was not shut down properly: stop before mounting it writes to it" "STOP" "$(DIRTY=1 HAS="" _used manual)"
 assert_contains "…with a reason" "was not shut down properly" "$(cat "${T}/err")"
+# A new partition nobody has formatted: README says that before_disks is the place to do it
+_hooked() { HOOKS_DIR="${T}/hooks"; mkdir -p "${HOOKS_DIR}"; printf '#!/bin/sh\nexit 0\n' > "${HOOKS_DIR}/before_disks.sh"; chmod +x "${HOOKS_DIR}/before_disks.sh"; }
+blkid() { [[ -z "${BLANK:-}" ]] || return 2; }
+assert_eq "…nothing on it yet, and a hook to format it: goes on, looked into once it is mounted" "FORMAT mount iso end" "$(_hooked; BLANK=1 UNMOUNTABLE=1 _used manual)"
+assert_eq "…and a system that is there then: stop" "STOP" "$(_hooked; BLANK=1 UNMOUNTABLE=1 APPEARS="disks finalize" _used manual | sed 's/.* //')"
+assert_eq "…no hook: stop" "STOP" "$(HOOKS_DIR="${T}/none"; BLANK=1 UNMOUNTABLE=1 _used manual)"
+assert_eq "…a hook, and something on it that cannot be read: stop" "STOP" "$(_hooked; UNMOUNTABLE=1 _used manual)"
 assert_eq "…a clean one: goes on" "FORMAT mount iso end" "$(HAS="" _used manual)"
 assert_eq "…any other installed system: the same" "STOP" "$(OS=etc/os-release _used manual)"
 assert_eq "…somebody's files: the same" "STOP" "$(OS=home/photos/1.jpg _used manual)"
