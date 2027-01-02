@@ -100,7 +100,7 @@ STUB
 chmod +x "${STUBS}"/*
 export PATH="${STUBS}:${PATH}"
 
-cleanup_target_disk() { :; }
+cleanup_target_disk() { : > "${TEST_TMPDIR}/let-go"; }
 wait_for_block_device() { return 0; }
 sleep() { :; }
 disk_get_partition_used_mib() { echo "${USED_MIB:-1000}"; }
@@ -154,7 +154,7 @@ _layout() {
 # _run <layout> — real plan and real execution in a subshell. Prints what was
 # formatted (paths relative to the image), then the final ROOT_PARTITION.
 _run() {
-    : > "${DONE}"
+    : > "${DONE}"; rm -f "${TEST_TMPDIR}/let-go"
     (
         _disk "$1"
         rm -f "${TARGET_DISK}3"; if [[ -n "${BITLOCKER:-}" ]]; then printf 'xxx-FVE-FS-' > "${TARGET_DISK}3"; fi
@@ -339,6 +339,19 @@ assert_eq "the menu has no \"continue\", and asks again" "2 0" "$(wc -l < "${TES
 assert_eq "the kernel has an older table: stops" "ABORTED" "$(export KERNEL_STALE=1; _run full)"
 assert_eq "nothing was run" "0" "$(grep -cE '^(resize2fs|e2fsck)' "${DONE}" || true)"
 assert_eq "the table is as it was, and it says why" "${_before} 1" "$(_sizes) $(grep -c "older partition table.*Nothing has been changed" "${TEST_TMPDIR}/out" || true)"
+assert_eq "…before anything on it has been unmounted" "no" "$([[ -e "${TEST_TMPDIR}/let-go" ]] && echo yes || echo no)"
+# _extended <start of partition 2 in the kernel> <partition to shrink> — an MS-DOS table, 2 is the extended one
+_extended() { (
+    SYSFS_BLOCK="${TEST_TMPDIR}/ext"; rm -rf "${SYSFS_BLOCK}"; mkdir -p "${SYSFS_BLOCK}"/zz{1,2,5}
+    echo 2048 > "${SYSFS_BLOCK}/zz1/start"; echo 1000 > "${SYSFS_BLOCK}/zz1/size"; echo "$1" > "${SYSFS_BLOCK}/zz2/start"; echo 2 > "${SYSFS_BLOCK}/zz2/size"
+    echo 6144 > "${SYSFS_BLOCK}/zz5/start"; echo 2000 > "${SYSFS_BLOCK}/zz5/size"
+    sfdisk() { printf '/dev/%s\n' 'zz1 : start= 2048, size= 1000, type=83' 'zz2 : start= 4096, size= 9000, type=5' 'zz5 : start= 6144, size= 2000, type=83'; }
+    TARGET_DISK=/dev/zz SHRINK_PARTITION="/dev/$2"; if _kernel_sees_table; then echo same; else echo other; fi ); }
+assert_eq "an extended partition: its size in the kernel says nothing, its start does" "same other" "$(_extended 4096 zz5) $(_extended 8192 zz5)"
+assert_eq "…and it is never the one to shrink" "other" "$(_extended 4096 zz2)"
+# mount (util-linux 2.42) asks udev what is on a partition: right after mkfs it was "wrong fs type", 12 times out of 12
+_run dense >/dev/null
+assert_eq "udev is waited for after mkfs, before anything is mounted" "mkfs.ext4 udevadm" "$(grep -oE '^(mkfs\.ext4|udevadm settle)' "${DONE}" | cut -d' ' -f1 | tail -2 | paste -sd' ' -)"
 # Refused while it is planned, so nothing has run
 _says() { echo "$(_sizes) $(grep -cE '^(resize2fs|e2fsck|btrfs|ntfsresize)' "${DONE}" || true) $(grep -c "Refusing to shrink.*$1.*Nothing has been changed" "${TEST_TMPDIR}/out" || true)"; }
 assert_eq "BitLocker, whatever the configuration calls it: stops" "ABORTED" "$(export BITLOCKER=1 SHRINK_FS=ntfs; _run full)"
