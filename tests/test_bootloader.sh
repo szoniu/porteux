@@ -79,6 +79,7 @@ APPEND 3 baseonly norootcopy
 EOF
 }
 _umpc_kernel_cmdline() { echo "${ROTATE:-}"; }
+_hibernation_param() { :; }  # tests/test_hibernation.sh
 try() { shift; "$@"; }
 _configure_efi_boot_entry() { :; }
 

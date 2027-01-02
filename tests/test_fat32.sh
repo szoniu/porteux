@@ -97,9 +97,9 @@ assert_eq "what is mounted counts, not what the config says (manual scheme)" "dd
 
 echo "=== The boot parameter ==="
 _cfg() { printf 'LABEL graphical\nAPPEND changes=EXIT:/porteux x=1\nLABEL fresh\nAPPEND baseonly norootcopy\nLABEL copy2ram\nAPPEND copy2ram\n' > "${T}/porteux.cfg"; ( FS="$1"; for v in "${@:2}"; do export "${v?}"; done; _rewrite_boot_config "${T}/porteux.cfg" >/dev/null 2>&1 ); grep APPEND "${T}/porteux.cfg" | paste -sd'|'; }
-assert_eq "names the file, on every entry but the fresh one" "APPEND changes=/porteux/changes.dat login=jan x=1|APPEND baseonly norootcopy|APPEND changes=/porteux/changes.dat login=jan copy2ram" "$(_cfg vfat)"
-assert_eq "…the folder on ext4" "APPEND changes=/porteux login=jan x=1|APPEND baseonly norootcopy|APPEND changes=/porteux login=jan copy2ram" "$(_cfg ext4 FILESYSTEM=ext4)"
-assert_eq "…none without persistence" "APPEND login=jan x=1|APPEND baseonly norootcopy|APPEND login=jan copy2ram" "$(_cfg vfat PERSISTENCE_MODE=none)"
+assert_eq "names the file, on every entry but the fresh one" "APPEND changes=/porteux/changes.dat login=jan x=1 noresume|APPEND baseonly norootcopy noresume|APPEND changes=/porteux/changes.dat login=jan copy2ram noresume" "$(_cfg vfat)"
+assert_eq "…the folder on ext4" "APPEND changes=/porteux login=jan x=1 noresume|APPEND baseonly norootcopy noresume|APPEND changes=/porteux login=jan copy2ram noresume" "$(_cfg ext4 FILESYSTEM=ext4)"
+assert_eq "…none without persistence" "APPEND login=jan x=1 noresume|APPEND baseonly norootcopy noresume|APPEND login=jan copy2ram noresume" "$(_cfg vfat PERSISTENCE_MODE=none)"
 
 echo "=== Mounting it ==="
 _mount() { ( _reset; : > "${MOUNTED}"; export _KEEP_DISK="${2:-0}"; blkid() { echo "$1" >/dev/null; echo "${BLK}"; }; BLK="$1"

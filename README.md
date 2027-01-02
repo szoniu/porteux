@@ -133,6 +133,14 @@ PorteuX używa AUFS (Another Union File System) do nakładania warstw:
 
 > **Warstwa `changes` to cała Twoja konfiguracja.** Konta i hasła (skrypt first-boot), hostname, locale, `sudoers`/polkit dla `wheel`, autologin i helper `porteux-update-modules` leżą w `/porteux/changes` (na FAT32 w pliku `/porteux/changes.dat`). Etykieta bootowa **bez** `changes=` startuje system, w którym nic z tego nie istnieje — root wraca do fabrycznego `toor`, a helper „nie istnieje". Instalator wpisuje dlatego `changes=` do **każdej** etykiety poza `fresh`/`text-fresh`. Instalacja zrobiona wcześniejszą wersją instalatora ma go tylko na etykiecie domyślnej — naprawia to `porteux-update-modules --fix-persistence`.
 
+## Hibernacja (uśpienie na dysk)
+
+Działa tylko z partycją wymiany na dysku wewnętrznym (NVMe albo SATA), który instalator sam podzielił w całości. Instalator podaje wtedy jądru, gdzie szukać zapisanej sesji (`resume=PARTUUID=...` w każdej pozycji menu). Rozmiar partycji wybierz nie mniejszy niż pamięć komputera. Po aktualizacji bazy (`--upgrade-base`) najpierw uruchom komputer ponownie: nowe jądro nie wczyta sesji zapisanej przez stare. Uśpionego PorteuX nie zmieniaj z zewnątrz: zanim uruchomisz nośnik albo inny system, wyłącz go normalnie.
+
+W każdym innym układzie (plik wymiany, brak wymiany, podział ręczny, dysk USB, karta, eMMC) w menu stoi `noresume` i pulpit hibernacji nie proponuje. Przy podziale ręcznym partycja wymiany może należeć też do innego systemu i mieć na sobie jego uśpioną sesję, a PorteuX jej nie rusza. Jądro PorteuX szuka sesji samo, zaraz po starcie, a dysku USB wtedy jeszcze nie widzi. Uśpienia do pamięci to nie dotyczy.
+
+**PorteuX z partycją wymiany zainstalowany przed 01.01.2027 proponuje hibernację, ale po niej startuje od zera, traci otwartą sesję i przestaje używać wymiany.** Żeby to wyłączyć, na partycji EFI w pliku `boot/porteux/porteux.cfg` (do wersji 2.9 `boot/syslinux/porteux.cfg`) dopisz `noresume` na końcu każdej linii `APPEND` i zrestartuj komputer.
+
 ## FAT32: kiedy warto, a kiedy lepiej ext4
 
 **FAT32 bierz tylko wtedy, gdy pendrive z PorteuX ma być też zwykłym nośnikiem plików w Windows albo na Macu.** W każdym innym przypadku lepsze jest ext4.

@@ -313,6 +313,7 @@ bash tests/test_void47.sh        # From the list of void#47: disk labels, a lost
 bash tests/test_modules.sh       # An extra package that cannot be had is left out and said, it does not end the installation
 bash tests/test_secrets.sh       # Presets: no password hashes unless asked for, readable for the owner only
 bash tests/test_first_boot.sh    # The account made at the first start, also when the power goes out during it
+bash tests/test_hibernation.sh   # Where the kernel looks for a hibernated session: our swap partition, or nowhere
 bash tests/test_swap_file.sh     # Swap chosen in the wizard is on after the start: the file, and the partition next to another system
 bash tests/e2e/accounts.sh       # The same account with the real useradd and chpasswd (Docker)
 bash tests/e2e/look.sh           # ONLY in a test machine, as root: checksums of real filesystems after a look
@@ -640,6 +641,7 @@ tail -f /tmp/porteux-installer.log
 - **No swap file on FAT32, none without room for it** (`SWAP_FILE_RESERVE_MIB`), and sizes are plain numbers of MiB: `dd count=4G` fills the disk.
 - **The swap file** is `/swapfile` on the partition of PorteuX; `/usr/local/sbin/porteux-swapfile` turns it on from rc.local, found by the UUID of the partition. Only with persistence.
 - **Dual-boot makes no swap partition**, only the root. So the wizard does not offer one there and `validate_config` stops a preset that has it (`swap_partition_is_made`); an installation continued by `--resume` can have one already.
+- **Hibernation:** `_hibernation_param` puts `resume=PARTUUID=` of our own swap partition into EVERY boot entry, or `noresume`. Without either elogind said `CanHibernate: yes`, the computer went off, started from zero and left the swap unusable (measured 01.01.2027, PorteuX 3.0, elogind 257). `finit` has no resume, the kernel itself reads the session before it starts, so only disks it waits for count (`TRAN` nvme, sata, ata, virtio); USB, cards and eMMC get `noresume`, which elogind reads. So does a swap partition that another system can be using (`_swap_is_only_ours`: auto scheme, nothing else on the disk): told to look there, the kernel wipes out a session it cannot use. `tests/test_hibernation.sh`
 - **The swap partition** is turned on by PorteuX itself, from the list of disks that `nohd` leaves empty. Next to another system `/usr/local/sbin/porteux-swap-partition` does it from rc.local, only when `nohd` is in the boot line, and never when `blkid` calls it anything but `swap`: `swapon` writes over a hibernated session.
 - **A temporary file that root writes under a name derived from another one (`$tmp.new`) needs a directory of its own** (`mktemp -d`): everybody sees the names in `/tmp` and can put a link there first.
 - **The kernel of PorteuX has a driver called `ntfs`, and mount(8) asks only for `ntfs3`:** `mount_untouched` tries both, or Windows would be "unreadable".
