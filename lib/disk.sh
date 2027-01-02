@@ -336,7 +336,7 @@ size=$(( (size + 1048575) / 1048576 ))
                 ntfsresize --no-action --force --size "${ntfs_size}" "${part}"
             # shellcheck disable=SC2016
             disk_plan_add "Shrink NTFS filesystem on ${part}" \
-                bash -c 'set -eu; part="$1" new="$2"
+                bash -c 'set -eu; part="$1" new=$(( $2 - 1 ))
 ntfsresize --force --size "$3" "${part}"
 size=$(LC_ALL=C ntfsresize --info --force --no-action "${part}" 2>/dev/null | sed -n "s/.*urrent volume size: *\([0-9]*\) bytes.*/\1/p" | head -1)
 '"${read_back}" _ "${part}" "${new_size}" "${ntfs_size}"
@@ -622,8 +622,8 @@ _kernel_sees_table() {
         read -r k_start 2>/dev/null < "${sys}/${part}/start" || return 1
         read -r k_size 2>/dev/null < "${sys}/${part}/size" || return 1
         # MBR extended partition: the kernel shows only its first sectors. Nothing in it can be shrunk.
-        if [[ "${line}" =~ type=\ *0?(5|f|85)(,|$) ]]; then
-            [[ "/dev/${part}" != "${SHRINK_PARTITION:-}" ]] || return 1
+        if [[ "${line}" =~ type=\ *0?(5|f|F|85)(,|$) ]]; then
+            [[ "/dev/${part}" != "$(readlink -f "${SHRINK_PARTITION:-/}")" ]] || return 1
             k_size=$(( size * factor ))
         fi
         [[ "${k_start}" -eq $(( start * factor )) && "${k_size}" -eq $(( size * factor )) ]] || return 1

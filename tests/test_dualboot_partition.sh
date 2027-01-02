@@ -72,7 +72,7 @@ cat > "${STUBS}/ntfsresize" <<STUB
 #!/bin/sh
 echo "ntfsresize \$*" >> "${DONE}"
 case "\$*" in
-    *--info*)      echo "Current volume size: 30000000000 bytes (30000 MB)" ;;
+    *--info*)      echo "Current volume size: \${NTFS_BYTES:-30000000000} bytes (30000 MB)" ;;
     *--no-action*) [ -z "\$NTFS_REFUSES" ] || exit 1 ;;
 esac
 STUB
@@ -349,6 +349,9 @@ _extended() { (
     TARGET_DISK=/dev/zz SHRINK_PARTITION="/dev/$2"; if _kernel_sees_table; then echo same; else echo other; fi ); }
 assert_eq "an extended partition: its size in the kernel says nothing, its start does" "same other" "$(_extended 4096 zz5) $(_extended 8192 zz5)"
 assert_eq "…and it is never the one to shrink" "other" "$(_extended 4096 zz2)"
+assert_eq "…also under the name of a link" "other" "$(ln -sfn /dev/zz2 "${TEST_TMPDIR}/zz-part2"; _extended 4096 "..${TEST_TMPDIR}/zz-part2")"
+# Behind an NTFS there is a copy of its first sector, in the MiB that is kept for it
+assert_eq "NTFS is as big as the partition will be: stops, the table is as it was" "ABORTED ${_before}" "$(export SHRINK_FS=ntfs NTFS_BYTES=$(( 30000 * 1048576 )) NON_INTERACTIVE=1; _run full) $(_sizes)"
 # mount (util-linux 2.42) asks udev what is on a partition: right after mkfs it was "wrong fs type", 12 times out of 12
 _run dense >/dev/null
 assert_eq "udev is waited for after mkfs, before anything is mounted" "mkfs.ext4 udevadm" "$(grep -oE '^(mkfs\.ext4|udevadm settle)' "${DONE}" | cut -d' ' -f1 | tail -2 | paste -sd' ' -)"
