@@ -60,8 +60,8 @@ Make sure you have a full backup before continuing." || true
         read -r pname psize pfstype plabel <<< "${line}"
         local pdev="/dev/${pname}"
 
-        # Skip disk itself, ESP, and unshrinkable filesystems
-        [[ "${pdev}" == "${disk}" ]] && continue
+        # Skip what is not a partition (the disk, an open container, a RAID), ESP, and unshrinkable filesystems
+        _partition_number "${pdev}" "${disk}" >/dev/null || continue
         [[ "${pdev}" == "${esp_partition}" ]] && continue
         [[ -z "${pfstype}" ]] && continue
         disk_can_shrink_fstype "${pfstype}" || continue

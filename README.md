@@ -116,6 +116,7 @@ Instalator wspiera dual-boot z Windows i innymi systemami Linux:
 - Automatyczna detekcja zainstalowanych systemów
 - Współdzielenie istniejącego ESP (nigdy nie formatuje)
 - Wizard kurczenia partycji (NTFS, ext4, btrfs)
+  **Przed zmniejszaniem zrób kopię danych.** Zmniejszanie przenosi pliki, a przerwane w trakcie (brak prądu) może je uszkodzić, przede wszystkim na NTFS. Windowsa bezpieczniej zmniejszyć w nim samym (Zarządzanie dyskami) i dać instalatorowi wolne miejsce; partycji z BitLockerem inaczej się nie da.
 - Nowa partycja root tworzona w wolnym miejscu i wykrywana po `sfdisk --append` (nigdy nie zgaduje numeru → nie sformatuje cudzej partycji)
 - Osobny wpis bootowania UEFI dla PorteuX (własny program rozruchowy z ISO) — system wybierasz z menu boot firmware
 
