@@ -78,6 +78,7 @@ data/                   — Static databases + bundled assets
 ├── gpu_database.sh     — nvidia_generation(), get_gpu_recommendation()
 ├── mirrors.sh          — PORTEUX_MIRRORS[], download source info
 ├── dialogrc            — Dark TUI theme
+├── efibootmgr.tar.gz   — efibootmgr 18 with its libraries, for media that have none
 └── gum.tar.gz          — Bundled gum v0.17.0 binary (static ELF x86-64)
 
 scripts/                — Post-install tooling shipped onto the target
@@ -322,6 +323,7 @@ bash tests/test_progress.sh      # When the disk may be partitioned, and when ne
 bash tests/test_resume_flow.sh   # --resume from the command line to the wizard
 bash tests/test_second_run.sh    # A second installer next to a running one: refused, --help and --dry-run change nothing
 bash tests/test_bootloader.sh    # The wizard's choices reach grub.cfg / porteux.cfg; --fix-persistence; checksum of the ISO
+bash tests/test_efi_entry.sh     # An entry of PorteuX in the firmware, also when the medium has no efibootmgr
 bash tests/test_bios.sh          # BIOS mode: MS-DOS table, the loader at the start of the disk, only the whole disk
 bash tests/test_live_system.sh   # The disk the live system runs from is not written over
 bash tests/test_gum_keys.sh      # Enter pressed before a gum window is there; terminal restored
@@ -608,6 +610,11 @@ tail -f /tmp/porteux-installer.log
   reads, via `INCLUDE ../../boot/syslinux/porteux.cfg`) and the one left on the
   data partition. `_bootloader_install_efi` updates both — a stale second copy
   reads like the install lost its persistence.
+- **The medium of PorteuX 3.0 has no `efibootmgr`** (porteux#11, seen in a machine on 02.01.2027): without an entry of its own PorteuX
+  next to another system was installed and never started. `data/efibootmgr.tar.gz` holds it with its libraries: files of the
+  Slackware packages efibootmgr-18-x86_64-2 and efivar-20201015_cff88dd-x86_64-2, whose signatures were checked
+  with the key `EC56 49DA 401E 22AB FA67 36EF 6A44 63C0 4010 2233`. Not downloaded during the installation: it would run as root unchecked.
+  A missing entry goes to the list shown at the end, it is not an error: the loader of removable media is there.
 - **An install has TWO copies of the kernel**: the installer copies the boot files (kernel, initrd, `porteux.cfg`) onto the
   ESP, and the computer boots THAT copy — the data partition's copy is only a fallback. Any tool that swaps the base must
   refresh both, or the machine boots an old kernel against a new base (no matching `/lib/modules`, i.e. dead).

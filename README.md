@@ -118,6 +118,7 @@ Instalator wspiera dual-boot z Windows i innymi systemami Linux:
 - Wizard kurczenia partycji (NTFS, ext4, btrfs)
 - Nowa partycja root tworzona w wolnym miejscu i wykrywana po `sfdisk --append` (nigdy nie zgaduje numeru → nie sformatuje cudzej partycji)
 - Osobny wpis bootowania UEFI dla PorteuX (własny program rozruchowy z ISO) — system wybierasz z menu boot firmware
+  (nośnik PorteuX 3.0 nie ma `efibootmgr`, instalator ma własny w `data/`; gdy wpisu nie da się zrobić, mówi o tym na końcu i dysk wybierasz w menu boot sam)
 
 ## Persystencja w PorteuX
 
