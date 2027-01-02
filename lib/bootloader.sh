@@ -103,35 +103,56 @@ _copy_boot_files() {
     _apply_boot_config "${target}"
 }
 
-# _configure_efi_boot_entry — Create EFI boot entry using efibootmgr
+# _find_efibootmgr <directory> — How to run efibootmgr: _EFIBOOTMGR
+#
+# The medium of PorteuX 3.0 has none, so one is in data/, with its libraries. It is unpacked into
+# <directory>, for this one use.
+_EFIBOOTMGR=()
+_find_efibootmgr() {
+    local dir="$1/efibootmgr"
+    if command -v efibootmgr &>/dev/null; then
+        _EFIBOOTMGR=(efibootmgr)
+        return 0
+    fi
+    tar -xzf "${DATA_DIR}/efibootmgr.tar.gz" -C "$1" 2>/dev/null || return 1
+    _EFIBOOTMGR=(env "LD_LIBRARY_PATH=${dir}" "${dir}/efibootmgr")
+    "${_EFIBOOTMGR[@]}" --version >/dev/null 2>&1
+}
+
+# _configure_efi_boot_entry — An entry of PorteuX in the firmware
+#
+# Best effort, so not through try: the loader of removable media, /EFI/BOOT/bootx64.efi, starts
+# without an entry too. But next to another system the firmware goes on starting that one, and
+# PorteuX looks as if it had not been installed (porteux#11). So a missing entry is said at the end.
 _configure_efi_boot_entry() {
-    if ! command -v efibootmgr &>/dev/null; then
-        ewarn "efibootmgr not available, skipping EFI boot entry creation"
-        return 0
+    local dir made=0 esp="" disk="PorteuX is on"
+    if [[ -n "${ESP_PARTITION:-}" ]]; then
+        esp=$(readlink -f "${ESP_PARTITION}") || esp="${ESP_PARTITION}"
+        disk=$(_partition_to_disk "${esp}")     # the loader is there, which need not be TARGET_DISK
     fi
-
-    # Best-effort only: the removable-media fallback /EFI/BOOT/bootx64.efi boots
-    # even without a firmware entry. Don't abort the whole install if we don't
-    # know the ESP partition (e.g. on a resume that couldn't recover it).
-    if [[ -z "${ESP_PARTITION:-}" ]]; then
-        ewarn "ESP_PARTITION unknown — skipping firmware boot entry (removable-media fallback will boot)"
-        return 0
+    skipped_step_forget "PorteuX has no entry"
+    if [[ -z "${esp}" ]]; then
+        # E.g. on a resume that could not recover it
+        ewarn "ESP_PARTITION unknown — no boot entry in the firmware"
+    elif ! dir=$(mktemp -d "${TMPDIR:-/tmp}/porteux-efi.XXXXXX"); then
+        ewarn "No temporary directory (is ${TMPDIR:-/tmp} full?) — no boot entry in the firmware"
+    else
+        if ! _find_efibootmgr "${dir}"; then
+            ewarn "efibootmgr not available — no boot entry in the firmware"
+        elif "${_EFIBOOTMGR[@]}" --create \
+                --disk "${disk}" \
+                --part "$(sed 's/.*[^0-9]\([0-9]*\)$/\1/' <<< "${esp}")" \
+                --loader "\\EFI\\BOOT\\bootx64.efi" --label "PorteuX" --quiet >> "${LOG_FILE}" 2>&1; then
+            made=1
+            einfo "EFI boot entry created"
+        else
+            ewarn "The firmware did not take the boot entry, see ${LOG_FILE}"
+        fi
+        rm -rf "${dir}"
     fi
-    local esp_part="${ESP_PARTITION}"
-    local part_num
-    part_num=$(echo "${esp_part}" | sed 's/.*[^0-9]\([0-9]*\)$/\1/')
-    local disk
-    disk=$(_partition_to_disk "${esp_part}")
-
-    try "Creating EFI boot entry" efibootmgr \
-        --create \
-        --disk "${disk}" \
-        --part "${part_num}" \
-        --loader "\\EFI\\BOOT\\bootx64.efi" \
-        --label "PorteuX" \
-        --quiet 2>/dev/null || true
-
-    einfo "EFI boot entry created"
+    if [[ ${made} -eq 0 ]]; then
+        skipped_step_record "PorteuX has no entry of its own in the firmware, so another system may start instead. Open the boot menu of this computer while it starts and choose the disk ${disk}"
+    fi
 }
 
 # Also shown by the wizard, which offers no other scheme in BIOS mode
